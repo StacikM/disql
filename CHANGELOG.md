@@ -2,6 +2,9 @@
 
 ## v0.2.1
 
+- **Colorful terminal:** a DisQL banner, SQL syntax highlighting while you type, Tab completion for keywords, tables
+  and columns, colored result tables (numbers right-aligned, NULL dimmed), and ✔ / ✘ for success and errors.
+  The prompt turns yellow inside a transaction. Colors switch off when output is piped or `NO_COLOR` is set.
 - **One bot only:** support for several bot tokens is gone, because using extra bots to get past rate limits goes
   against Discord's developer policy. Old `tokens = [...]` configs still work (the first token is used); `disql.toml`
   now has `token = "..."`, and the environment variable is `DISQL_TOKEN`.

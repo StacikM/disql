@@ -39,3 +39,6 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 gluesql_memory_storage = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+enable-ansi-support = "0.3"

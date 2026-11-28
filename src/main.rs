@@ -4,10 +4,12 @@ use disql::{
     config::{self, Config},
     discord::{self, DiscordRemote},
     mock::MockRemote,
-    render,
 };
-use rustyline::{DefaultEditor, error::ReadlineError};
+use rustyline::{CompletionType, Editor, error::ReadlineError, history::DefaultHistory};
+
+mod term;
 use std::{path::PathBuf, sync::Arc};
+use term::render;
 use tracing::{error, info, warn};
 
 /// DisQL: a SQL database that stores its data on a Discord server.
@@ -75,7 +77,7 @@ async fn main() {
                 Ok(true) => {}
                 Ok(false) => return pause_and_exit(double_clicked, 0),
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("{}", term::error(&e.to_string()));
                     return pause_and_exit(double_clicked, 1);
                 }
             }
@@ -96,7 +98,7 @@ async fn main() {
         .init();
 
     if let Err(e) = run(cli).await {
-        eprintln!("error: {e}");
+        eprintln!("{}", term::error(&e.to_string()));
         pause_and_exit(double_clicked, 1);
     }
 }
@@ -146,7 +148,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
     if wants_check && config.check_updates && std::env::var_os("DISQL_NO_UPDATE_CHECK").is_none() {
         tokio::spawn(async {
             if let Some(note) = disql::update::check_quietly().await {
-                eprintln!("\n  ⬆ {note}\n");
+                eprintln!("\n  {}\n", term::warning(&format!("⬆ {note}")));
             }
         });
     }
@@ -159,14 +161,22 @@ async fn run(cli: Cli) -> disql::Result<()> {
 
     // Connect to Discord (or the pretend server).
     let (remote, discord): (Arc<dyn Remote>, Option<Arc<DiscordRemote>>) = if cli.offline {
-        eprintln!("Offline mode: using a pretend Discord server in memory. Nothing is saved.");
+        eprintln!(
+            "{}",
+            term::warning(
+                "Offline mode: using a pretend Discord server in memory. Nothing is saved."
+            )
+        );
         (Arc::new(MockRemote::new()), None)
     } else {
         let d = Arc::new(DiscordRemote::connect(&config).await?);
         (d.clone(), Some(d))
     };
 
-    eprintln!("Loading database `{}`...", config.database);
+    eprintln!(
+        "{}",
+        term::dim(&format!("Loading database `{}`...", config.database))
+    );
     let (db, report) = Disql::open(remote, options).await?;
     eprintln!(
         "Loaded {} table(s), {} row(s).{}",
@@ -294,12 +304,25 @@ DisQL extras:
 Commands: .tables  .help  .quit";
 
 async fn repl(db: &Disql) -> disql::Result<()> {
+    println!("{}", term::banner());
     println!(
-        "DisQL {}. Type .help for help, .quit to leave.",
-        env!("CARGO_PKG_VERSION")
+        "  {}\n",
+        term::dim("Type .help for help, Tab to complete, .quit to leave.")
     );
-    let mut editor = DefaultEditor::new().map_err(|e| disql::DisqlError::Config(e.to_string()))?;
+    let colors = term::colors_enabled();
+    let names = Arc::new(std::sync::Mutex::new(term::Names::default()));
+    let config = rustyline::Config::builder()
+        .completion_type(CompletionType::List)
+        .auto_add_history(false)
+        .build();
+    let mut editor: Editor<term::ReplHelper, DefaultHistory> =
+        Editor::with_config(config).map_err(|e| disql::DisqlError::Config(e.to_string()))?;
+    editor.set_helper(Some(term::ReplHelper {
+        colors,
+        names: names.clone(),
+    }));
     let mut session: Session = db.session();
+    refresh_names(&session, &names).await;
     let mut buffer = String::new();
     loop {
         let prompt = match (buffer.is_empty(), session.in_transaction()) {
@@ -348,15 +371,33 @@ async fn repl(db: &Disql) -> disql::Result<()> {
                 for o in &outputs {
                     println!("{}", render(o));
                 }
-                println!("({:.2}s)\n", started.elapsed().as_secs_f64());
+                println!(
+                    "{}\n",
+                    term::dim(&format!("({:.2}s)", started.elapsed().as_secs_f64()))
+                );
             }
-            Err(e) => println!("error: {e}\n"),
+            Err(e) => println!("{}\n", term::error(&e.to_string())),
         }
+        refresh_names(&session, &names).await;
     }
     if session.in_transaction() {
-        println!("Rolling back the open transaction.");
+        println!("{}", term::warning("Rolling back the open transaction."));
     }
     Ok(())
+}
+
+/// Updates the table and column names used for tab completion.
+async fn refresh_names(session: &Session, names: &std::sync::Mutex<term::Names>) {
+    let columns = session.column_types().await;
+    let mut tables: Vec<String> = columns.keys().cloned().collect();
+    tables.sort();
+    let mut cols: Vec<String> = columns.values().flatten().map(|(c, _)| c.clone()).collect();
+    cols.sort();
+    cols.dedup();
+    *names.lock().unwrap() = term::Names {
+        tables,
+        columns: cols,
+    };
 }
 
 /// Whether the text ends with a `;` that isn't inside quotes or `$$`.

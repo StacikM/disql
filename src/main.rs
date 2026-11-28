@@ -128,7 +128,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
             std::fs::write(&cli.config, config::EXAMPLE)
                 .map_err(|e| disql::DisqlError::Config(e.to_string()))?;
             println!(
-                "Wrote {}. Fill in guild_id and tokens, then run `disql repl`.",
+                "Wrote {}. Fill in guild_id and token, then run `disql repl`.",
                 cli.config.display()
             );
         }

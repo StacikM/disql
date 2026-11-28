@@ -2,7 +2,7 @@
 
 use crate::error::{DisqlError, Result};
 use dialoguer::{Confirm, Input, MultiSelect, Password, Select, theme::ColorfulTheme};
-use serenity::all::{ApplicationFlags, GuildId, Http};
+use serenity::all::{ApplicationFlags, Http};
 use std::path::Path;
 
 /// Permissions the bot needs (see README.md for the list). Includes Manage Roles, which is
@@ -279,64 +279,24 @@ pub async fn run(path: &Path) -> Result<bool> {
         );
     }
 
-    // 6. More bots.
-    let mut tokens = vec![token];
-    let more = ask(|| {
-        Confirm::with_theme(&theme())
-            .with_prompt("Add more bot tokens for faster writes? (most people don't need this)")
-            .default(false)
-            .interact()
-    })?;
-    if more {
-        loop {
-            let (t, h, name) = ask_token("Paste another bot token").await?;
-            if h.get_guild(GuildId::new(guild_id.get())).await.is_err() {
-                println!(
-                    "  ✘ {name} isn't in \"{guild_name}\". Invite it first (same link, with its own application ID)."
-                );
-            } else if tokens.contains(&t) {
-                println!("  That token is already added.");
-            } else {
-                tokens.push(t);
-                println!("  ✔ Added {name}");
-            }
-            let again = ask(|| {
-                Confirm::with_theme(&theme())
-                    .with_prompt("Add another one?")
-                    .default(false)
-                    .interact()
-            })?;
-            if !again {
-                break;
-            }
-        }
-    }
-
-    // 7. Postgres.
+    // 6. Postgres.
     let pg_password = random_password();
 
-    // 8. Where to keep tokens.
+    // 7. Where to keep the token.
     let store = ask(|| {
         Select::with_theme(&theme())
-            .with_prompt("Where should the token(s) be kept?")
+            .with_prompt("Where should the bot token be kept?")
             .items([
                 "In disql.toml (easiest; don't share or upload that file)",
-                "Not saved: I'll set the DISQL_TOKENS environment variable myself",
+                "Not saved: I'll set the DISQL_TOKEN environment variable myself",
             ])
             .default(0)
             .interact()
     })?;
-    let tokens_line = if store == 0 {
-        format!(
-            "tokens = [{}]",
-            tokens
-                .iter()
-                .map(|t| toml_str(t))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+    let token_line = if store == 0 {
+        format!("token = {}", toml_str(&token))
     } else {
-        "tokens = []  # set DISQL_TOKENS instead".to_owned()
+        "token = \"\"  # set DISQL_TOKEN instead".to_owned()
     };
 
     let file = format!(
@@ -348,8 +308,8 @@ guild_id = {guild_id}
 # The database's category on the server is called "DisQL: <database>".
 database = {database}
 
-# Bot tokens: keep these secret! More tokens = faster writes.
-{tokens_line}
+# The bot's token: keep it secret, and don't upload this file anywhere.
+{token_line}
 
 # Rows per page (forum post), and how many pages per table take new rows at once.
 page_size = 500
@@ -388,9 +348,9 @@ allowed_users = []
     println!();
     println!("  ✔ Saved {}", path.display());
     if store == 1 {
-        println!("  Before starting, set your token(s):");
-        println!("    Windows (PowerShell):  $env:DISQL_TOKENS = \"your-token\"");
-        println!("    macOS / Linux:         export DISQL_TOKENS=\"your-token\"");
+        println!("  Before starting, set your token:");
+        println!("    Windows (PowerShell):  $env:DISQL_TOKEN = \"your-token\"");
+        println!("    macOS / Linux:         export DISQL_TOKEN=\"your-token\"");
     }
     println!();
     println!("  What's next:");

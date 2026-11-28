@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.1
+
+- **One bot only:** support for several bot tokens is gone, because using extra bots to get past rate limits goes
+  against Discord's developer policy. Old `tokens = [...]` configs still work (the first token is used); `disql.toml`
+  now has `token = "..."`, and the environment variable is `DISQL_TOKEN`.
+- README FAQ now explains what Discord's developer rules actually say, including not storing sensitive data.
+
 ## v0.2.0
 
 - **Updates:** DisQL tells you on startup when a new version is out, and `disql update` downloads it,

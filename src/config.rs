@@ -3,7 +3,7 @@
 //! ```toml
 //! guild_id = 123456789012345678   # the Discord server (right click it → Copy Server ID)
 //! database = "main"               # category name will be "DisQL: main"
-//! tokens = ["your-bot-token"]     # more tokens = faster writes. The first one runs slash commands.
+//! token = "your-bot-token"
 //!
 //! [postgres]
 //! listen = "127.0.0.1:5432"
@@ -11,7 +11,7 @@
 //! password = "change-me"
 //! ```
 //!
-//! Instead of putting tokens in the file, you can set `DISQL_TOKENS` (comma separated).
+//! Instead of putting the token in the file, you can set `DISQL_TOKEN`.
 //! `DISQL_GUILD_ID`, `DISQL_DATABASE` and `DISQL_PG_PASSWORD` work too.
 
 use crate::error::{DisqlError, Result};
@@ -25,8 +25,12 @@ pub struct Config {
     pub guild_id: u64,
     #[serde(default = "default_database")]
     pub database: String,
+    /// The bot's token.
     #[serde(default)]
-    pub tokens: Vec<String>,
+    pub token: String,
+    /// Older versions took a list of tokens. Only the first one is used now.
+    #[serde(default, skip_serializing)]
+    tokens: Vec<String>,
     /// Rows per page before it's marked full.
     #[serde(default = "default_page_size")]
     pub page_size: usize,
@@ -144,14 +148,31 @@ impl Config {
             toml::from_str("").expect("defaults")
         };
 
-        if let Ok(tokens) = std::env::var("DISQL_TOKENS").or_else(|_| std::env::var("DISQL_TOKEN"))
+        // Older configs: `tokens = [...]`. DisQL uses a single bot now, because using several
+        // bots to get past one bot's rate limits goes against Discord's developer policy.
+        if config.token.trim().is_empty()
+            && let Some(first) = config.tokens.first()
         {
-            config.tokens = tokens
-                .split(',')
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty())
-                .collect();
+            config.token = first.clone();
         }
+        if config.tokens.len() > 1 {
+            tracing::warn!(
+                "disql.toml lists {} bot tokens; DisQL now uses only the first one \
+                 (Discord's developer policy doesn't allow getting around rate limits with extra bots). \
+                 Replace `tokens = [...]` with `token = \"...\"` to silence this",
+                config.tokens.len()
+            );
+        }
+        config.tokens.clear();
+        // DISQL_TOKENS is the old name; with a comma-separated list, the first token is used.
+        let env_token = std::env::var("DISQL_TOKEN")
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| std::env::var("DISQL_TOKENS").ok());
+        if let Some(token) = env_token.filter(|t| !t.trim().is_empty()) {
+            config.token = token.split(',').next().unwrap_or("").trim().to_owned();
+        }
+        config.token = config.token.trim().trim_start_matches("Bot ").to_owned();
         if let Ok(id) = std::env::var("DISQL_GUILD_ID") {
             config.guild_id = id
                 .trim()
@@ -169,9 +190,10 @@ impl Config {
 
     /// Checks the settings needed to connect to Discord.
     pub fn check_discord(&self) -> Result<()> {
-        if self.tokens.is_empty() {
+        if self.token.is_empty() {
             return Err(DisqlError::Config(
-                "no bot token: add `tokens = [\"...\"]` to disql.toml or set DISQL_TOKENS".into(),
+                "no bot token: run `disql setup`, add `token = \"...\"` to disql.toml, or set DISQL_TOKEN"
+                    .into(),
             ));
         }
         if self.guild_id == 0 {
@@ -205,10 +227,9 @@ guild_id = 0
 # The database's name. Its category on the server is called "DisQL: <name>".
 database = "main"
 
-# Bot tokens. One is enough. More bots (all invited to the server) make writes faster,
-# because each bot has its own rate limits. The first one handles slash commands.
-# You can leave this empty and set DISQL_TOKENS="token1,token2" instead.
-tokens = []
+# The bot's token (Developer Portal → your app → Bot → Reset Token). Keep it secret!
+# You can leave this empty and set DISQL_TOKEN="..." instead.
+token = ""
 
 # Rows per page (forum post) before DisQL starts a new one.
 page_size = 500
@@ -240,3 +261,28 @@ enabled = true
 # Only these Discord user IDs can use them. Empty = anyone with "Manage Server".
 allowed_users = []
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_token_lists_still_work() {
+        let dir = std::env::temp_dir().join(format!("disql-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("disql.toml");
+        std::fs::write(&path, "guild_id = 1\ntokens = [\"first\", \"second\"]\n").unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.token, "first");
+        std::fs::write(&path, "guild_id = 1\ntoken = \"Bot only\"\n").unwrap();
+        assert_eq!(Config::load(&path).unwrap().token, "only");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn example_config_parses() {
+        let config: Config = toml::from_str(EXAMPLE).unwrap();
+        assert!(config.access.private);
+        assert!(config.check_updates);
+    }
+}

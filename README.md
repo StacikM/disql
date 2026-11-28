@@ -73,7 +73,7 @@ flowchart LR
 ```
 
 Queries run on a copy of the database kept in memory, so reads are instant. Every change is written to Discord,
-spread over several posts (and bots) at once, because Discord rate-limits each channel separately.
+spread over several posts at once, because Discord rate-limits each channel separately.
 
 ## Features
 
@@ -86,7 +86,6 @@ spread over several posts (and bots) at once, because Discord rate-limits each c
 - **Slash commands**: `/sql`, `/call`, `/tables`, `/describe`.
 - **Triggers** that run SQL or post a message when rows change, and **stored procedures**.
 - **Private by default**: only the bots and the roles/users you choose can see the database's channels.
-- **Several bot tokens** for faster writes (optional).
 - **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
 - **Updates**: tells you when there's a new version, and `disql update` installs it.
 
@@ -244,15 +243,16 @@ Slash commands need the **Manage Server** permission by default. You can change 
 |---|---|
 | `guild_id` | The Discord server the database lives on |
 | `database` | The database's name. Its category is called `DisQL: <name>` |
-| `tokens` | Bot tokens. More tokens make writes faster |
+| `token` | The bot's token |
 | `page_size`, `write_pages` | Rows per post, and how many posts per table take new rows at once |
 | `[access]` | `private`, plus the `roles` and `users` who can see the database |
 | `[postgres]` | `listen` address, `user` and `password` for `disql serve` |
 | `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
 | `check_updates` | Look for a new version on startup (only prints a note) |
 
-Environment variables override the file: `DISQL_TOKENS` (comma separated), `DISQL_GUILD_ID`, `DISQL_DATABASE`,
-`DISQL_PG_PASSWORD`. `disql.toml` is in `.gitignore`, because it holds your bot tokens.
+Environment variables override the file: `DISQL_TOKEN`, `DISQL_GUILD_ID`, `DISQL_DATABASE`,
+`DISQL_PG_PASSWORD`. `disql.toml` is in `.gitignore`, because it holds your bot token. Never upload it anywhere:
+Discord's terms require you to keep bot tokens secret.
 
 ### Inviting the bot by hand
 
@@ -284,9 +284,23 @@ libraries. Later builds take seconds. Run the tests with `cargo test`; they use 
 <details>
 <summary><b>Is this allowed by Discord?</b></summary>
 
-Using Discord as a database goes against the spirit of Discord's Terms of Service, which are meant for chatting,
-not file storage. DisQL is a fun project. Use a server made for it, don't store anything important or private,
-and don't be surprised if Discord doesn't like it at large scale.
+Discord's [Developer Policy](https://support-dev.discord.com/hc/articles/8563934450327-Discord-Developer-Policy)
+and [Developer Terms](https://support-dev.discord.com/hc/articles/8562894815383-Discord-Developer-Terms-of-Service)
+(July 2024 versions) have **no rule against storing data in messages** or using channels as a database. But a few
+rules matter here:
+
+- **Rate limits.** The policy says you *"will not attempt to circumvent"* Discord's API limits, and the terms forbid
+  usage Discord *"believe[s] constitutes excessive or abusive usage"*. DisQL sticks to one bot and waits whenever
+  Discord tells it to slow down. Don't run it with several bots to go faster.
+- **No sensitive data.** The policy forbids sending Discord *"protected health information, financial information, or
+  other sensitive information"*. Don't keep things like passwords, card numbers, health records or other people's
+  private data in DisQL.
+- **Discord decides.** Discord can limit or remove an app that it thinks *"is negatively impacting us, the APIs or other
+  Discord services"*, even if no specific rule was broken. A small personal database is unlikely to bother anyone;
+  a huge one hammering the API all day might.
+- **If other people use your bot**, the terms require a privacy policy for it. A private database only you use doesn't need one.
+
+This isn't legal advice. Read the documents yourself if you plan anything big, and use a server made for DisQL.
 </details>
 
 <details>
@@ -294,7 +308,7 @@ and don't be surprised if Discord doesn't like it at large scale.
 
 Reads are instant, because the whole database is in memory. Writes take about as long as a Discord request
 (usually under a second for a few rows). Big inserts are spread over several posts at once. Discord allows roughly
-5 messages per 5 seconds per post and 50 requests per second per bot, so extra bot tokens help with lots of writes.
+5 messages per 5 seconds per post and 50 requests per second per bot.
 Starting up reads every row: about one request per 100 rows.
 </details>
 
@@ -305,6 +319,14 @@ Changes are saved to Discord before DisQL reports them done. If DisQL crashes in
 journal message lets it finish the transaction on the next start. You can still lose data the same ways any
 Discord content can disappear: someone with access deleting channels, or Discord removing the server or bot.
 Don't keep the only copy of anything important here.
+</details>
+
+<details>
+<summary><b>My bot token stopped working</b></summary>
+
+Discord may switch off bot tokens that haven't been used for 30 days or more. Your data is still on the server: get a
+new token (Developer Portal → your app → **Bot** → **Reset Token**) and run `disql setup` again with the same server
+and database name.
 </details>
 
 <details>

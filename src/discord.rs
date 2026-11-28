@@ -70,9 +70,9 @@ struct Layout {
 
 /// Talks to Discord's REST API. One [`Http`] client per bot token.
 pub struct DiscordRemote {
-    bots: Vec<Arc<Http>>,
-    tokens: Vec<String>,
-    bot_ids: HashSet<UserId>,
+    http: Arc<Http>,
+    token: String,
+    bot_id: UserId,
     guild: GuildId,
     category_name: String,
     access: crate::config::AccessConfig,
@@ -81,32 +81,26 @@ pub struct DiscordRemote {
 }
 
 impl DiscordRemote {
-    /// Logs in every bot token and checks it can see the server.
+    /// Logs in and checks the bot can see the server.
     pub async fn connect(config: &Config) -> Result<Self> {
         config.check_discord()?;
         let guild = GuildId::new(config.guild_id);
-        let mut bots = Vec::new();
-        let mut bot_ids = HashSet::new();
-        for (i, token) in config.tokens.iter().enumerate() {
-            let http = Arc::new(Http::new(token));
-            let me = http.get_current_user().await.map_err(|e| {
-                DisqlError::Config(format!("bot token #{} doesn't work: {e}", i + 1))
-            })?;
-            http.get_guild(guild).await.map_err(|e| {
-                DisqlError::Config(format!(
-                    "bot {} (token #{}) can't see server {guild}: {e}. Invite it to the server first",
-                    me.name,
-                    i + 1
-                ))
-            })?;
-            info!("bot #{} logged in as {}", i + 1, me.name);
-            bot_ids.insert(me.id);
-            bots.push(http);
-        }
+        let http = Arc::new(Http::new(&config.token));
+        let me = http
+            .get_current_user()
+            .await
+            .map_err(|e| DisqlError::Config(format!("the bot token doesn't work: {e}")))?;
+        http.get_guild(guild).await.map_err(|e| {
+            DisqlError::Config(format!(
+                "bot {} can't see server {guild}: {e}. Invite it to the server first",
+                me.name
+            ))
+        })?;
+        info!("logged in as {}", me.name);
         Ok(Self {
-            bots,
-            tokens: config.tokens.clone(),
-            bot_ids,
+            http,
+            token: config.token.clone(),
+            bot_id: me.id,
             guild,
             category_name: format!("DisQL: {}", config.database),
             access: config.access.clone(),
@@ -120,15 +114,16 @@ impl DiscordRemote {
     }
 
     pub fn is_own(&self, user: UserId) -> bool {
-        self.bot_ids.contains(&user)
+        user == self.bot_id
     }
 
-    fn http(&self, bot: usize) -> &Http {
-        &self.bots[bot % self.bots.len()]
+    /// The HTTP client. (`_bot` is part of the [`Remote`] interface; DisQL uses one bot.)
+    fn http(&self, _bot: usize) -> &Http {
+        &self.http
     }
 
     fn main(&self) -> &Http {
-        &self.bots[0]
+        &self.http
     }
 
     /// Every public archived thread in a forum. Serenity sends `before` as a number, but Discord
@@ -148,7 +143,7 @@ impl DiscordRemote {
                 let resp = self
                     .web
                     .get(&url)
-                    .header("Authorization", format!("Bot {}", self.tokens[0]))
+                    .header("Authorization", format!("Bot {}", self.token))
                     .send()
                     .await
                     .map_err(err)?;
@@ -338,15 +333,11 @@ impl DiscordRemote {
             // The @everyone role has the same ID as the server.
             kind: PermissionOverwriteType::Role(RoleId::new(self.guild.get())),
         }];
-        let mut bots: Vec<UserId> = self.bot_ids.iter().copied().collect();
-        bots.sort();
-        for id in bots {
-            out.push(PermissionOverwrite {
-                allow: bot,
-                deny: Permissions::empty(),
-                kind: PermissionOverwriteType::Member(id),
-            });
-        }
+        out.push(PermissionOverwrite {
+            allow: bot,
+            deny: Permissions::empty(),
+            kind: PermissionOverwriteType::Member(self.bot_id),
+        });
         for role in &self.access.roles {
             out.push(PermissionOverwrite {
                 allow: person,
@@ -773,10 +764,6 @@ impl Remote for DiscordRemote {
             .await
             .map_err(err)?;
         Ok(())
-    }
-
-    fn bot_count(&self) -> usize {
-        self.bots.len()
     }
 }
 
@@ -1218,7 +1205,7 @@ pub async fn run_bot(db: Disql, remote: Arc<DiscordRemote>, config: &Config) -> 
         remote: remote.clone(),
         commands: config.discord_commands.clone(),
     };
-    let mut client = serenity::Client::builder(&config.tokens[0], intents)
+    let mut client = serenity::Client::builder(&config.token, intents)
         .event_handler(handler)
         .await
         .map_err(err)?;

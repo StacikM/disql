@@ -1,6 +1,6 @@
 [package]
 name = "disql"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A SQL database that stores its data on a Discord server"
 license-file = "LICENSE"

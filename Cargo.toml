@@ -3,10 +3,9 @@ name = "disql"
 version = "0.3.0"
 edition = "2024"
 description = "A SQL database that stores its data on a Discord server"
-license-file = "LICENSE"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/StacikM/disql"
 readme = "README.md"
-# Not published on crates.io (see LICENSE).
 publish = false
 
 [dependencies]

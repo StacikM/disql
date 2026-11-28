@@ -10,7 +10,7 @@
 [![CI](https://github.com/StacikM/disql/actions/workflows/ci.yml/badge.svg)](https://github.com/StacikM/disql/actions/workflows/ci.yml)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-5865F2)
 ![Made with Rust](https://img.shields.io/badge/made%20with-Rust-dea584)
-[![License](https://img.shields.io/badge/license-source--available-lightgrey)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 
 </div>
 
@@ -464,5 +464,9 @@ It's fast, it builds a single program with nothing else to install, and it runs 
 
 ## License
 
-Source-available, not open source. You can use DisQL and change it for yourself, including in your own projects.
-You can't sell it or re-upload it anywhere else. See [LICENSE](LICENSE) for the details.
+DisQL is open source under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-or-later).
+Copyright (C) 2026 StacikM.
+
+In short: you can use, change and share DisQL, including in your own projects. If you share it or a changed version,
+or run a changed version for other people over a network (like a hosted service), you have to share the full source
+under the same license and keep the copyright notices. See [LICENSE](LICENSE) for the exact terms.

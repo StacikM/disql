@@ -2,6 +2,7 @@
 
 ## v0.3.0
 
+- **DisQL is now open source** under the GNU AGPL-3.0 (it was source-available before).
 - **HTTP API** in `disql serve` (port 8080): `POST /query` with SQL and `?`/`$1` parameters, REST endpoints per table
   (list with filters, sorting and paging; get, insert, update, delete by primary key), and `POST /call/<procedure>`.
   JSON in, JSON out.

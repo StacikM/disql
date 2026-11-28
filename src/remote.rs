@@ -32,15 +32,17 @@ pub enum MetaKind {
     Procedures,
     Journal,
     Lock,
+    Backups,
 }
 
 impl MetaKind {
-    pub const ALL: [MetaKind; 5] = [
+    pub const ALL: [MetaKind; 6] = [
         MetaKind::Schemas,
         MetaKind::Triggers,
         MetaKind::Procedures,
         MetaKind::Journal,
         MetaKind::Lock,
+        MetaKind::Backups,
     ];
 
     /// The post's title in the `_disql` forum.
@@ -51,6 +53,7 @@ impl MetaKind {
             MetaKind::Procedures => "procedures",
             MetaKind::Journal => "journal",
             MetaKind::Lock => "lock",
+            MetaKind::Backups => "backups",
         }
     }
 }
@@ -130,6 +133,10 @@ pub trait Remote: Send + Sync {
 
     /// Posts a message in any channel (for `NOTIFY` triggers). `channel` is a name or ID.
     async fn notify(&self, channel: &str, text: &str) -> Result<()>;
+
+    /// Posts a message with a file attached (for backups). Returns the message ID.
+    async fn send_file(&self, thread: Id, text: &str, file_name: &str, data: Vec<u8>)
+    -> Result<Id>;
 
     /// How many bot tokens are configured.
     fn bot_count(&self) -> usize {

@@ -728,6 +728,25 @@ impl Remote for DiscordRemote {
         }
     }
 
+    async fn send_file(
+        &self,
+        thread: Id,
+        text: &str,
+        file_name: &str,
+        data: Vec<u8>,
+    ) -> Result<Id> {
+        let m = ChannelId::new(thread)
+            .send_message(
+                self.main(),
+                CreateMessage::new()
+                    .content(text.chars().take(MAX_CONTENT).collect::<String>())
+                    .add_file(CreateAttachment::bytes(data, file_name)),
+            )
+            .await
+            .map_err(err)?;
+        Ok(m.id.get())
+    }
+
     async fn notify(&self, channel: &str, text: &str) -> Result<()> {
         let id = match channel.parse::<u64>() {
             Ok(id) => ChannelId::new(id),

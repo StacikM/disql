@@ -36,6 +36,10 @@ pub struct Options {
     pub force: bool,
     /// Shown in the lock message, to tell instances apart.
     pub instance_name: String,
+    /// Only read the database (for `disql export`): don't take the lock, don't finish
+    /// interrupted transactions, and don't write anything. Works while another instance runs.
+    /// Don't run statements that change data on a read-only `Disql`.
+    pub read_only: bool,
 }
 
 impl Default for Options {
@@ -45,6 +49,7 @@ impl Default for Options {
             max_trigger_depth: 8,
             force: false,
             instance_name: default_instance_name(),
+            read_only: false,
         }
     }
 }
@@ -126,6 +131,8 @@ pub(crate) struct Inner {
     pub meta: MetaThreads,
     pub triggers: Vec<(Id, Trigger)>,
     pub procedures: Vec<(Id, Procedure)>,
+    /// Backup messages in `_disql/backups`, oldest first.
+    pub backups: Vec<Id>,
     lock_message: Option<Id>,
 }
 
@@ -188,7 +195,7 @@ impl Disql {
         let (lock_thread, lock_records) = snap
             .meta_thread(MetaKind::Lock)
             .ok_or_else(|| DisqlError::Discord("missing _disql/lock post".into()))?;
-        for record in lock_records {
+        for record in lock_records.iter().filter(|_| !opts.read_only) {
             if let Ok(lock) = serde_json::from_str::<LockRecord>(&record.body) {
                 let age = now().saturating_sub(lock.heartbeat);
                 if age < LOCK_TIMEOUT && !opts.force {
@@ -208,14 +215,23 @@ impl Disql {
             })
             .unwrap()
         };
-        let lock_message = remote
-            .send(0, lock_thread, &lock_body(&opts.instance_name))
-            .await?;
+        let lock_message = if opts.read_only {
+            None
+        } else {
+            Some(
+                remote
+                    .send(0, lock_thread, &lock_body(&opts.instance_name))
+                    .await?,
+            )
+        };
 
         // Finish transactions that were cut off by a crash.
         let mut report = OpenReport::default();
         let mut journal_messages = Vec::new();
-        if let Some((_, records)) = snap.meta_thread(MetaKind::Journal) {
+        if let Some((_, records)) = snap
+            .meta_thread(MetaKind::Journal)
+            .filter(|_| !opts.read_only)
+        {
             for record in records {
                 match serde_json::from_str::<JournalRecord>(&record.body) {
                     Ok(j) => {
@@ -230,22 +246,29 @@ impl Disql {
 
         let triggers = read_records::<Trigger>(&snap, MetaKind::Triggers);
         let procedures = read_records::<Procedure>(&snap, MetaKind::Procedures);
+        let mut backups: Vec<Id> = snap
+            .meta_thread(MetaKind::Backups)
+            .map(|(_, records)| records.iter().filter(|r| r.own).map(|r| r.id).collect())
+            .unwrap_or_default();
+        backups.sort();
 
         report.tables = loaded.state.tables.len();
         report.rows = loaded.state.tables.values().map(|t| t.rows.len()).sum();
         report.warnings = loaded.warnings;
 
         let mut storage = DiscordStorage::new(loaded.state);
-        sync::flush(&mut storage, remote.as_ref(), &meta, &opts.sync).await?;
-        for msg in journal_messages {
-            remote.delete(0, meta.get(MetaKind::Journal)?, msg).await?;
-        }
-        // Clean up leftovers: old copies of rows, and schemas of tables whose forum was deleted.
-        for (thread, msg) in loaded.stale {
-            let _ = remote.delete(0, thread, msg).await;
-        }
-        for msg in loaded.orphan_schemas {
-            let _ = remote.delete(0, meta.get(MetaKind::Schemas)?, msg).await;
+        if !opts.read_only {
+            sync::flush(&mut storage, remote.as_ref(), &meta, &opts.sync).await?;
+            for msg in journal_messages {
+                remote.delete(0, meta.get(MetaKind::Journal)?, msg).await?;
+            }
+            // Clean up leftovers: old copies of rows, and schemas of tables whose forum was deleted.
+            for (thread, msg) in loaded.stale {
+                let _ = remote.delete(0, thread, msg).await;
+            }
+            for msg in loaded.orphan_schemas {
+                let _ = remote.delete(0, meta.get(MetaKind::Schemas)?, msg).await;
+            }
         }
 
         let inner = Inner {
@@ -253,13 +276,14 @@ impl Disql {
             meta,
             triggers,
             procedures,
-            lock_message: Some(lock_message),
+            backups,
+            lock_message,
         };
 
-        let heartbeat = {
+        let heartbeat = lock_message.map(|lock_message| {
             let remote = remote.clone();
             let instance = opts.instance_name.clone();
-            tokio::spawn(async move {
+            Heartbeat(tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(HEARTBEAT).await;
                     if let Err(e) = remote
@@ -269,8 +293,8 @@ impl Disql {
                         warn!("couldn't update the lock message: {e}");
                     }
                 }
-            })
-        };
+            }))
+        });
 
         info!(
             "opened database: {} tables, {} rows",
@@ -281,7 +305,7 @@ impl Disql {
                 inner: Arc::new(Mutex::new(inner)),
                 remote,
                 opts: Arc::new(opts),
-                _heartbeat: Arc::new(std::sync::Mutex::new(Some(Heartbeat(heartbeat)))),
+                _heartbeat: Arc::new(std::sync::Mutex::new(heartbeat)),
             },
             report,
         ))
@@ -353,6 +377,56 @@ impl Disql {
     /// Every table's columns and their types.
     pub async fn column_types(&self) -> crate::params::Columns {
         self.inner.lock().await.column_types()
+    }
+
+    /// A copy of everything in the database, for exports and backups.
+    pub async fn export_data(&self) -> ExportData {
+        let inner = self.inner.lock().await;
+        let state = &inner.glue.storage.state;
+        let mut tables: Vec<(gluesql_core::data::Schema, Vec<Vec<Value>>)> = state
+            .tables
+            .values()
+            .map(|t| (t.schema.clone(), t.rows.values().cloned().collect()))
+            .collect();
+        tables.sort_by(|a, b| a.0.table_name.cmp(&b.0.table_name));
+        let mut functions: Vec<_> = state.functions.values().cloned().collect();
+        functions.sort_by(|a, b| a.func_name.cmp(&b.func_name));
+        ExportData {
+            tables,
+            functions,
+            triggers: inner.triggers.iter().map(|(_, t)| t.clone()).collect(),
+            procedures: inner.procedures.iter().map(|(_, p)| p.clone()).collect(),
+        }
+    }
+
+    /// When the newest backup on Discord was made (Unix milliseconds), if there is one.
+    pub async fn last_discord_backup_ms(&self) -> Option<u64> {
+        let inner = self.inner.lock().await;
+        inner.backups.last().map(|id| snowflake_ms(*id))
+    }
+
+    /// Posts a backup file in `_disql/backups`, then deletes the oldest ones so only `keep` stay.
+    pub async fn post_backup(
+        &self,
+        text: &str,
+        file_name: &str,
+        data: Vec<u8>,
+        keep: usize,
+    ) -> Result<()> {
+        let thread = self.inner.lock().await.meta.get(MetaKind::Backups)?;
+        let id = self.remote.send_file(thread, text, file_name, data).await?;
+        let old: Vec<Id> = {
+            let mut inner = self.inner.lock().await;
+            inner.backups.push(id);
+            let extra = inner.backups.len().saturating_sub(keep.max(1));
+            inner.backups.drain(..extra).collect()
+        };
+        for msg in old {
+            if let Err(e) = self.remote.delete(0, thread, msg).await {
+                warn!("couldn't delete an old backup message: {e}");
+            }
+        }
+        Ok(())
     }
 
     /// Procedure names, sorted.
@@ -691,6 +765,20 @@ impl Disql {
             }
         }
     }
+}
+
+/// Everything in a database: see [`Disql::export_data`].
+#[derive(Debug, Clone, Default)]
+pub struct ExportData {
+    pub tables: Vec<(gluesql_core::data::Schema, Vec<Vec<Value>>)>,
+    pub functions: Vec<gluesql_core::data::CustomFunction>,
+    pub triggers: Vec<Trigger>,
+    pub procedures: Vec<Procedure>,
+}
+
+/// The time a Discord ID was made, in Unix milliseconds.
+pub fn snowflake_ms(id: Id) -> u64 {
+    (id >> 22) + 1_420_070_400_000
 }
 
 fn read_records<T: for<'de> Deserialize<'de>>(

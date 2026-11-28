@@ -46,6 +46,8 @@ pub struct Config {
     /// Check GitHub for a newer DisQL on startup (it only prints a note; it never updates by itself).
     #[serde(default = "yes")]
     pub check_updates: bool,
+    #[serde(default)]
+    pub backups: crate::backup::BackupConfig,
 }
 
 /// Who can see the database's channels on Discord.
@@ -254,6 +256,18 @@ private = true
 roles = []
 # User IDs that can see the database.
 users = []
+
+[backups]
+# Back up the whole database automatically while DisQL runs.
+enabled = true
+# Hours between backups.
+every_hours = 24
+# How many backups to keep (in the folder and on Discord each).
+keep = 7
+# Folder for the .sql backup files ("" = don't save files).
+folder = "backups"
+# Also post a compressed copy in the _disql forum's "backups" post.
+discord = true
 
 [discord_commands]
 # Slash commands: /sql, /call, /tables, /describe, and "Edit row" in a message's Apps menu.

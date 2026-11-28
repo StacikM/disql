@@ -2,6 +2,14 @@
 
 ## v0.2.1
 
+- **Export:** `disql export [file.sql|file.json]` saves every table, row, trigger, procedure and function. Works while
+  `disql serve` is running.
+- **Import:** `disql import` loads `.sql` / `.sql.gz` files, JSON (DisQL exports, or plain data like a list of objects,
+  with column types worked out for you) and SQLite databases, all in one transaction. `--table` and `--append` let you
+  pick the table and add to existing ones.
+- **Automatic backups:** once a day while DisQL runs, to a `backups/` folder and as a compressed file in the `_disql`
+  forum's new **backups** post, keeping the last 7. `disql backup` makes one right away. Settings under `[backups]`.
+- **`disql settings`:** change every option from a menu; comments in `disql.toml` are kept.
 - **Colorful terminal:** a DisQL banner, SQL syntax highlighting while you type, Tab completion for keywords, tables
   and columns, colored result tables (numbers right-aligned, NULL dimmed), and ✔ / ✘ for success and errors.
   The prompt turns yellow inside a transaction. Colors switch off when output is piped or `NO_COLOR` is set.

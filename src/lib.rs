@@ -12,23 +12,27 @@
 //! Start with [`Disql::open`]. Pass it a [`discord::DiscordRemote`] for a real server, or a
 //! [`mock::MockRemote`] to try things without Discord.
 
+pub mod backup;
 pub mod codec;
 pub mod commands;
 pub mod config;
 pub mod discord;
 pub mod engine;
 pub mod error;
+pub mod export;
+pub mod import;
 pub mod mock;
 pub mod output;
 pub mod params;
 pub mod pg;
 pub mod remote;
+pub mod settings;
 pub mod setup;
 pub mod storage;
 pub mod sync;
 pub mod update;
 
-pub use engine::{Disql, External, ExternalOutcome, OpenReport, Options, Session};
+pub use engine::{Disql, ExportData, External, ExternalOutcome, OpenReport, Options, Session};
 pub use error::{DisqlError, Result};
 pub use output::{Output, render};
 pub use remote::Remote;

@@ -37,6 +37,8 @@ pub struct MockServer {
     pub tables: BTreeMap<Id, MockChannel>,
     /// Messages sent by `NOTIFY` triggers: (channel, text).
     pub notifications: Vec<(String, String)>,
+    /// Files posted with `send_file`: (name, contents).
+    pub files: Vec<(String, Vec<u8>)>,
     /// Every request made, for checking how many Discord calls something takes.
     pub calls: usize,
     /// If set, the request with this number fails, to test what happens when Discord breaks halfway.
@@ -243,6 +245,23 @@ impl Remote for MockRemote {
             t.messages.remove(&message);
         }
         Ok(())
+    }
+
+    async fn send_file(
+        &self,
+        thread: Id,
+        text: &str,
+        file_name: &str,
+        data: Vec<u8>,
+    ) -> Result<Id> {
+        let id = self.id();
+        let mut s = self.call()?;
+        s.files.push((file_name.to_owned(), data));
+        thread_mut(&mut s, thread)
+            .ok_or_else(|| DisqlError::Discord("unknown thread".into()))?
+            .messages
+            .insert(id, (text.to_owned(), true));
+        Ok(id)
     }
 
     async fn notify(&self, channel: &str, text: &str) -> Result<()> {

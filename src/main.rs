@@ -55,6 +55,25 @@ enum Cmd {
     },
     /// Run only the Discord bot (slash commands, watching for edits). No Postgres server.
     Bot,
+    /// Change settings in disql.toml from a menu.
+    Settings,
+    /// Save the whole database to a file: `.sql` (rebuilds everything) or `.json`.
+    Export {
+        /// Where to save it. Default: disql-<database>-<date>.sql
+        file: Option<PathBuf>,
+    },
+    /// Load data from a .sql, .sql.gz, .json or SQLite (.db/.sqlite) file.
+    Import {
+        file: PathBuf,
+        /// Table to put JSON data in (default: the file's name).
+        #[arg(long)]
+        table: Option<String>,
+        /// Add rows to tables that already exist.
+        #[arg(long)]
+        append: bool,
+    },
+    /// Make a backup right now (to the backup folder and/or Discord, see [backups] in disql.toml).
+    Backup,
     /// Update DisQL to the newest release from GitHub.
     Update {
         /// Only check; don't download anything.
@@ -84,7 +103,10 @@ async fn main() {
         }
         cli.command = Some(Cmd::Repl);
     }
-    let quiet_by_default = matches!(cli.command, Some(Cmd::Exec { .. } | Cmd::Repl));
+    let quiet_by_default = matches!(
+        cli.command,
+        Some(Cmd::Exec { .. } | Cmd::Repl | Cmd::Export { .. } | Cmd::Import { .. } | Cmd::Backup)
+    );
     let filter = tracing_subscriber::EnvFilter::try_from_env("DISQL_LOG").unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(if quiet_by_default {
             "warn,disql=warn"
@@ -140,6 +162,9 @@ async fn run(cli: Cli) -> disql::Result<()> {
     if let Cmd::Update { check, yes } = command {
         return update(check, yes).await;
     }
+    if let Cmd::Settings = command {
+        return disql::settings::run(&cli.config).await;
+    }
 
     let config = Config::load(&cli.config)?;
 
@@ -153,9 +178,12 @@ async fn run(cli: Cli) -> disql::Result<()> {
         });
     }
 
+    let long_running = matches!(command, Cmd::Repl | Cmd::Serve { .. } | Cmd::Bot);
     let options = Options {
         sync: config.sync_config(),
         force: cli.force,
+        // Exporting only reads, so it works even while `disql serve` runs.
+        read_only: matches!(command, Cmd::Export { .. }),
         ..Default::default()
     };
 
@@ -196,7 +224,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
     }
 
     // The gateway bot: watches people's edits and answers slash commands.
-    if let Some(d) = &discord {
+    if let Some(d) = discord.as_ref().filter(|_| long_running) {
         let (db, d, config) = (db.clone(), d.clone(), config.clone());
         tokio::spawn(async move {
             if let Err(e) = discord::run_bot(db, d, &config).await {
@@ -205,8 +233,78 @@ async fn run(cli: Cli) -> disql::Result<()> {
         });
     }
 
+    // Automatic backups while DisQL runs.
+    if long_running && discord.is_some() {
+        disql::backup::spawn_scheduler(db.clone(), config.backups.clone(), config.database.clone());
+    }
+
     let result = match command {
-        Cmd::Init | Cmd::Setup | Cmd::Update { .. } => unreachable!(),
+        Cmd::Init | Cmd::Setup | Cmd::Update { .. } | Cmd::Settings => unreachable!(),
+        Cmd::Export { file } => {
+            let data = db.export_data().await;
+            let file = file.unwrap_or_else(|| {
+                let stamp = gluesql_core::chrono::Utc::now().format("%Y-%m-%d_%H-%M");
+                PathBuf::from(format!(
+                    "disql-{}-{stamp}.sql",
+                    disql::sync::channel_name(&config.database)
+                ))
+            });
+            let is_json = file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            let text = if is_json {
+                serde_json::to_string_pretty(&disql::export::to_json(&data, &config.database))
+                    .map_err(|e| disql::DisqlError::Config(e.to_string()))?
+            } else {
+                disql::export::to_sql(&data, &config.database)
+            };
+            std::fs::write(&file, text).map_err(|e| {
+                disql::DisqlError::Config(format!("can't write {}: {e}", file.display()))
+            })?;
+            println!(
+                "{}",
+                term::success(&format!(
+                    "Exported {} to {}",
+                    disql::export::summary(&data),
+                    file.display()
+                ))
+            );
+            // Read-only: nothing to write back, and no lock to release.
+            return Ok(());
+        }
+        Cmd::Import {
+            file,
+            table,
+            append,
+        } => {
+            let opts = disql::import::ImportOptions { table, append };
+            let mut session = db.session();
+            let started = std::time::Instant::now();
+            eprintln!("{}", term::dim(&format!("Importing {}...", file.display())));
+            match disql::import::import_file(&mut session, &file, &opts).await {
+                Ok(report) => {
+                    println!(
+                        "{}",
+                        term::success(&format!(
+                            "Imported {} ({:.1}s)",
+                            report.summary(),
+                            started.elapsed().as_secs_f64()
+                        ))
+                    );
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Cmd::Backup => {
+            match disql::backup::backup_now(&db, &config.backups, &config.database).await {
+                Ok(what) => {
+                    println!("{}", term::success(&format!("Made a {what}")));
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
         Cmd::Exec { sql } => {
             let r = db.execute(&sql).await;
             match r {

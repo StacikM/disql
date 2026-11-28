@@ -88,19 +88,45 @@ spread over several posts at once, because Discord rate-limits each channel sepa
 - **Private by default**: only the bots and the roles/users you choose can see the database's channels.
 - **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
 - **Updates**: tells you when there's a new version, and `disql update` installs it.
+- **Backups, import & export**: daily automatic backups (to a folder and to Discord), and import from `.sql`, JSON or SQLite.
+- **Nice terminal**: syntax highlighting, Tab completion, colored results, and `disql settings` to change options from a menu.
 
 ## Using it
 
 ```bash
 disql                      # first time: setup; after that: the SQL prompt
 disql setup                # run the setup questions again
-disql repl                 # SQL prompt
+disql settings             # change settings from a menu
+disql repl                 # SQL prompt (with highlighting and Tab completion)
 disql serve                # Postgres server on 127.0.0.1:5432, plus the Discord bot
 disql bot                  # only the Discord bot (slash commands, watching edits)
 disql exec "SELECT 1"      # run SQL once and print the result
+disql export backup.sql    # save everything to a file (.sql or .json)
+disql import data.json     # load a .sql, .sql.gz, .json or SQLite file
+disql backup               # make a backup right now
 disql --offline repl       # try it without Discord (nothing is saved)
 disql update               # update to the newest release
 ```
+
+### Import, export and backups
+
+```bash
+disql export                       # → disql-main-2026-11-28_12-00.sql
+disql export everything.json       # JSON instead
+disql import backup.sql            # rebuild a database from an export or backup
+disql import waitlist.json         # a JSON list of objects becomes a table
+disql import waitlist.json --table people --append   # add to an existing table
+disql import game.db               # copy every table from a SQLite database
+```
+
+- **Exports** contain every table and row, plus triggers, procedures and functions. A `.sql` export rebuilds the whole
+  database with `disql import`. Exporting works even while `disql serve` is running.
+- **Imports** happen in one transaction: if anything goes wrong, nothing is added. For JSON, DisQL works out the column
+  types, and makes an `id` field the primary key when it can. It understands a list of objects, an object of lists (one
+  table each), objects keyed by name (`{"bob": {...}}`, the names go in a `key` column) and lists of plain values.
+- **Automatic backups** happen once a day while `repl`, `serve` or `bot` runs. Each one is a `.sql` file in `backups/`
+  plus a compressed copy posted in the `_disql` forum's **backups** post, and the last 7 are kept. Change it all under
+  `[backups]` in `disql.toml` or with `disql settings`. Restore one with `disql import <file>` (`.sql.gz` works too).
 
 ### Updating
 
@@ -237,7 +263,8 @@ Slash commands need the **Manage Server** permission by default. You can change 
 
 ## Configuration
 
-`disql setup` writes `disql.toml` for you. `disql init` writes a blank one with comments, if you'd rather fill it in yourself.
+`disql setup` writes `disql.toml` for you, and `disql settings` changes it from a menu (keeping your comments).
+`disql init` writes a blank one with comments, if you'd rather fill it in yourself.
 
 | Setting | What it does |
 |---|---|
@@ -249,6 +276,7 @@ Slash commands need the **Manage Server** permission by default. You can change 
 | `[postgres]` | `listen` address, `user` and `password` for `disql serve` |
 | `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
 | `check_updates` | Look for a new version on startup (only prints a note) |
+| `[backups]` | `enabled`, `every_hours`, `keep`, `folder` and `discord` for automatic backups |
 
 Environment variables override the file: `DISQL_TOKEN`, `DISQL_GUILD_ID`, `DISQL_DATABASE`,
 `DISQL_PG_PASSWORD`. `disql.toml` is in `.gitignore`, because it holds your bot token. Never upload it anywhere:

@@ -49,7 +49,7 @@ fn ids(list: &[u64]) -> String {
         .join(", ")
 }
 
-fn random_password() -> String {
+pub fn random_password() -> String {
     const CHARS: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     (0..24)
         .map(|_| CHARS[rand::random_range(0..CHARS.len())] as char)
@@ -279,10 +279,20 @@ pub async fn run(path: &Path) -> Result<bool> {
         );
     }
 
-    // 6. Postgres.
+    // 6. Backups.
+    let backups = ask(|| {
+        Confirm::with_theme(&theme())
+            .with_prompt(
+                "Make a backup every day? (a file in ./backups and a copy on Discord, last 7 kept)",
+            )
+            .default(true)
+            .interact()
+    })?;
+
+    // 7. Postgres.
     let pg_password = random_password();
 
-    // 7. Where to keep the token.
+    // 8. Where to keep the token.
     let store = ask(|| {
         Select::with_theme(&theme())
             .with_prompt("Where should the bot token be kept?")
@@ -330,6 +340,15 @@ listen = "127.0.0.1:5432"
 user = "disql"
 password = {pg_password}
 
+[backups]
+# Back up the whole database automatically while DisQL runs: a .sql file in the folder below,
+# and a compressed copy in the _disql forum's "backups" post. Restore with `disql import <file>`.
+enabled = {backups}
+every_hours = 24
+keep = 7
+folder = "backups"
+discord = true
+
 [discord_commands]
 # /sql, /call, /tables, /describe and "Edit row". Only people with Manage Server can use them,
 # unless you change that in Server Settings → Integrations.
@@ -341,6 +360,7 @@ allowed_users = []
         roles = ids(&roles),
         users = ids(&users),
         pg_password = toml_str(&pg_password),
+        backups = backups,
     );
     std::fs::write(path, file)
         .map_err(|e| DisqlError::Config(format!("can't write {}: {e}", path.display())))?;

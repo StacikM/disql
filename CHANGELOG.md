@@ -8,6 +8,12 @@
 - **API keys**, made in `disql settings` → API keys: shown once, stored only as a hash, optionally read-only.
 - **CORS**: list the websites allowed to call the API from a browser.
 - The Postgres server and the HTTP API can each be turned off (`enabled` under `[postgres]` / `[http]`).
+- **Run 24/7:** `disql service install|uninstall|start|stop|restart|status|logs` sets up `disql serve` as a systemd
+  service (Linux), a Windows service, or a LaunchDaemon (`com.ctk.disql`, macOS). It starts with the computer and
+  restarts after a crash.
+- **Docker:** each release publishes `ghcr.io/stacikm/disql` (x64 + ARM); `Dockerfile` and `docker-compose.yml` included.
+- DisQL now shuts down cleanly on SIGTERM (systemd, launchd, Docker) and Windows service stop, releasing its lock so
+  it can start again straight away.
 
 ## v0.2.1
 

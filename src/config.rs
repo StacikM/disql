@@ -193,6 +193,13 @@ impl Config {
         if let Ok(pw) = std::env::var("DISQL_PG_PASSWORD") {
             config.postgres.password = pw;
         }
+        // Docker sets these, so the servers listen outside the container.
+        if let Ok(listen) = std::env::var("DISQL_PG_LISTEN") {
+            config.postgres.listen = listen;
+        }
+        if let Ok(listen) = std::env::var("DISQL_HTTP_LISTEN") {
+            config.http.listen = listen;
+        }
         Ok(config)
     }
 

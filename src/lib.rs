@@ -27,6 +27,7 @@ pub mod output;
 pub mod params;
 pub mod pg;
 pub mod remote;
+pub mod service;
 pub mod settings;
 pub mod setup;
 pub mod storage;

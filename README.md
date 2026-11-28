@@ -90,6 +90,7 @@ spread over several posts at once, because Discord rate-limits each channel sepa
 - **Private by default**: only the bots and the roles/users you choose can see the database's channels.
 - **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
 - **Updates**: tells you when there's a new version, and `disql update` installs it.
+- **Runs 24/7**: `disql service install` (systemd, Windows service, launchd), or the Docker image.
 - **Backups, import & export**: daily automatic backups (to a folder and to Discord), and import from `.sql`, JSON or SQLite.
 - **Nice terminal**: syntax highlighting, Tab completion, colored results, and `disql settings` to change options from a menu.
 
@@ -106,9 +107,42 @@ disql exec "SELECT 1"      # run SQL once and print the result
 disql export backup.sql    # save everything to a file (.sql or .json)
 disql import data.json     # load a .sql, .sql.gz, .json or SQLite file
 disql backup               # make a backup right now
+disql service install      # run `disql serve` in the background, starting with the computer
 disql --offline repl       # try it without Discord (nothing is saved)
 disql update               # update to the newest release
 ```
+
+### Running 24/7
+
+**As a system service** (starts with the computer, restarts if it crashes):
+
+```bash
+sudo ./disql service install     # Linux (systemd) and macOS (launchd)
+```
+
+On Windows, open a terminal with **Run as administrator** and run `disql service install` there. It becomes the
+**DisQL** service, which you can also see in the Services app.
+
+Installing copies DisQL to `/usr/local/bin/disql` (or `C:\Program Files\DisQL\disql.exe`) and runs `disql serve`
+with your `disql.toml`. Then:
+
+```bash
+disql service status       # is it running?
+disql service logs         # latest log lines (Linux: journalctl -u disql -f)
+sudo disql service restart # after changing settings or updating
+sudo disql service uninstall
+```
+
+**With Docker** (each release publishes `ghcr.io/stacikm/disql` for x64 and ARM):
+
+```bash
+docker run -it -v disql:/data ghcr.io/stacikm/disql setup          # first time: the setup questions
+docker run -d --name disql --restart unless-stopped \
+  -v disql:/data -p 127.0.0.1:8080:8080 -p 127.0.0.1:5432:5432 ghcr.io/stacikm/disql
+```
+
+Or with Docker Compose: `docker compose run --rm disql setup`, then `docker compose up -d`
+(see [docker-compose.yml](docker-compose.yml)). `disql.toml` and backups live in the `/data` volume.
 
 ### Import, export and backups
 

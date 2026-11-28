@@ -1,0 +1,24 @@
+# Run DisQL with Docker Compose.
+#
+# First time, answer the setup questions (writes disql.toml into the volume):
+#   docker compose run --rm disql setup
+# Then start it in the background:
+#   docker compose up -d
+# Change settings later:
+#   docker compose run --rm disql settings && docker compose restart
+services:
+  disql:
+    image: ghcr.io/stacikm/disql:latest
+    restart: unless-stopped
+    volumes:
+      - disql-data:/data
+    ports:
+      # Only reachable from this computer. Remove "127.0.0.1:" to open them up
+      # (then use HTTPS in front of the HTTP API, and a Postgres password).
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:5432:5432"
+    stdin_open: true
+    tty: true
+
+volumes:
+  disql-data:

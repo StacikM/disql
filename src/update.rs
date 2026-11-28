@@ -34,7 +34,7 @@ impl Release {
 }
 
 fn err(e: impl std::fmt::Display) -> DisqlError {
-    DisqlError::Config(format!("update: {e}"))
+    DisqlError::Command(format!("update: {e}"))
 }
 
 /// A network error with its underlying cause (like "certificate not trusted"), which reqwest hides otherwise.

@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   build:
@@ -144,3 +145,57 @@ jobs:
 
             **macOS:** the download isn't signed by Apple, so macOS blocks it at first. Run this once in the folder:
             `xattr -d com.apple.quarantine disql`
+
+  # Docker image on GitHub's registry: ghcr.io/stacikm/disql:<version> and :latest (x64 + ARM).
+  docker:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_ENV"
+          fi
+          echo "IMAGE=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Unpack the Linux binaries
+        run: |
+          mkdir -p dist
+          for arch in x64:amd64 arm64:arm64; do
+            name=${arch%%:*}; docker_arch=${arch##*:}
+            tar xzf artifacts/disql-${VERSION}-linux-${name}.tar.gz
+            cp disql-${VERSION}-linux-${name}/disql dist/disql-${docker_arch}
+          done
+          ls -la dist
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=A SQL database stored on a Discord server
+            org.opencontainers.image.version=${{ env.VERSION }}

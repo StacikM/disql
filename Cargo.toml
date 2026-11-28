@@ -48,3 +48,4 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 enable-ansi-support = "0.3"
+windows-service = "0.8"

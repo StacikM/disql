@@ -29,6 +29,10 @@ struct Cli {
     #[arg(long, global = true)]
     offline: bool,
 
+    /// Write logs to this file instead of the terminal (used by the Windows service).
+    #[arg(long, global = true, hide = true)]
+    log_file: Option<PathBuf>,
+
     /// What to do. With nothing: `setup` if there's no disql.toml yet, otherwise `repl`.
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -74,6 +78,11 @@ enum Cmd {
     },
     /// Make a backup right now (to the backup folder and/or Discord, see [backups] in disql.toml).
     Backup,
+    /// Run `disql serve` in the background, starting with the computer (needs sudo / administrator).
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
     /// Update DisQL to the newest release from GitHub.
     Update {
         /// Only check; don't download anything.
@@ -85,9 +94,110 @@ enum Cmd {
     },
 }
 
-#[tokio::main]
-async fn main() {
-    let mut cli = Cli::parse();
+#[derive(Subcommand, Clone, Copy)]
+enum ServiceCmd {
+    /// Set up the service and start it (systemd / Windows service / launchd).
+    Install,
+    /// Stop and remove the service.
+    Uninstall,
+    Start,
+    Stop,
+    Restart,
+    /// Show whether it's running.
+    Status,
+    /// Show the latest log lines.
+    Logs,
+    /// Used by Windows when it starts the service.
+    #[command(hide = true)]
+    Run,
+}
+
+/// Lets something other than a signal (the Windows service manager) ask DisQL to stop.
+static STOP: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
+
+fn stop_sender() -> &'static tokio::sync::watch::Sender<bool> {
+    STOP.get_or_init(|| tokio::sync::watch::channel(false).0)
+}
+
+/// Waits until DisQL should stop: Ctrl+C, SIGTERM (systemd, launchd, Docker) or a Windows service stop.
+async fn shutdown_signal() {
+    let mut stop = stop_sender().subscribe();
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term => {}
+        _ = stop.wait_for(|v| *v) => {}
+    }
+    info!("stopping...");
+}
+
+fn init_logging(cli: &Cli) {
+    let quiet_by_default = matches!(
+        cli.command,
+        Some(Cmd::Exec { .. } | Cmd::Repl | Cmd::Export { .. } | Cmd::Import { .. } | Cmd::Backup)
+    );
+    let filter = tracing_subscriber::EnvFilter::try_from_env("DISQL_LOG").unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(if quiet_by_default {
+            "warn,disql=warn"
+        } else {
+            "warn,disql=info"
+        })
+    });
+    let file = cli.log_file.as_ref().and_then(|p| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok()
+    });
+    match file {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init(),
+        None => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .init(),
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    #[cfg(windows)]
+    if matches!(
+        cli.command,
+        Some(Cmd::Service {
+            action: ServiceCmd::Run
+        })
+    ) {
+        // Started by the Windows service manager, which takes over from here.
+        if let Err(e) = winsvc::start() {
+            eprintln!("This command is only used by the Windows service manager ({e}).");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start the async runtime");
+    runtime.block_on(async_main(cli));
+}
+
+async fn async_main(mut cli: Cli) {
     // Started with no command (e.g. double-clicked): set up first if needed, then open the REPL.
     let double_clicked = cli.command.is_none();
     if double_clicked {
@@ -103,21 +213,7 @@ async fn main() {
         }
         cli.command = Some(Cmd::Repl);
     }
-    let quiet_by_default = matches!(
-        cli.command,
-        Some(Cmd::Exec { .. } | Cmd::Repl | Cmd::Export { .. } | Cmd::Import { .. } | Cmd::Backup)
-    );
-    let filter = tracing_subscriber::EnvFilter::try_from_env("DISQL_LOG").unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new(if quiet_by_default {
-            "warn,disql=warn"
-        } else {
-            "warn,disql=info"
-        })
-    });
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
+    init_logging(&cli);
 
     if let Err(e) = run(cli).await {
         eprintln!("{}", term::error(&e.to_string()));
@@ -164,6 +260,25 @@ async fn run(cli: Cli) -> disql::Result<()> {
     }
     if let Cmd::Settings = command {
         return disql::settings::run(&cli.config).await;
+    }
+    if let Cmd::Service { action } = command {
+        use disql::service::Action;
+        let action = match action {
+            ServiceCmd::Install => Action::Install,
+            ServiceCmd::Uninstall => Action::Uninstall,
+            ServiceCmd::Start => Action::Start,
+            ServiceCmd::Stop => Action::Stop,
+            ServiceCmd::Restart => Action::Restart,
+            ServiceCmd::Status => Action::Status,
+            ServiceCmd::Logs => Action::Logs,
+            ServiceCmd::Run => {
+                return Err(disql::DisqlError::Config(
+                    "`disql service run` is only used by the Windows service manager".into(),
+                ));
+            }
+        };
+        let config = cli.config.clone();
+        return tokio::task::block_in_place(|| disql::service::run(action, &config));
     }
 
     let config = Config::load(&cli.config)?;
@@ -239,7 +354,9 @@ async fn run(cli: Cli) -> disql::Result<()> {
     }
 
     let result = match command {
-        Cmd::Init | Cmd::Setup | Cmd::Update { .. } | Cmd::Settings => unreachable!(),
+        Cmd::Init | Cmd::Setup | Cmd::Update { .. } | Cmd::Settings | Cmd::Service { .. } => {
+            unreachable!()
+        }
         Cmd::Export { file } => {
             let data = db.export_data().await;
             let file = file.unwrap_or_else(|| {
@@ -358,7 +475,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
             tokio::select! {
                 r = postgres => r,
                 r = api => r,
-                _ = tokio::signal::ctrl_c() => { info!("stopping..."); Ok(()) }
+                _ = shutdown_signal() => Ok(()),
             }
         }
         Cmd::Bot => {
@@ -368,7 +485,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
                 ));
             }
             info!("bot running. Press Ctrl+C to stop.");
-            let _ = tokio::signal::ctrl_c().await;
+            shutdown_signal().await;
             Ok(())
         }
     };
@@ -414,7 +531,8 @@ async fn update(check_only: bool, yes: bool) -> disql::Result<()> {
     let program = update::fetch_program(&release).await?;
     update::install(&program)?;
     println!(
-        "Updated to {}. Restart DisQL (and `disql serve` / `disql bot` if they're running) to use it.",
+        "Updated to {}. Restart DisQL (and `disql serve` / `disql bot` if they're running) to use it.\n\
+         If DisQL runs as a service: `disql service restart` (with sudo, or as administrator).",
         release.tag_name
     );
     Ok(())
@@ -570,4 +688,84 @@ fn ends_statement(sql: &str) -> bool {
         i += 1;
     }
     quote.is_none() && !dollar && last == Some(';')
+}
+
+/// The Windows service: started by Windows with `disql --config ... service run`.
+#[cfg(windows)]
+mod winsvc {
+    use super::*;
+    use std::{ffi::OsString, time::Duration};
+    use windows_service::{
+        define_windows_service,
+        service::{
+            ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+            ServiceType,
+        },
+        service_control_handler::{self, ServiceControlHandlerResult},
+        service_dispatcher,
+    };
+
+    define_windows_service!(ffi_service_main, service_main);
+
+    pub fn start() -> windows_service::Result<()> {
+        service_dispatcher::start(disql::service::WINDOWS_NAME, ffi_service_main)
+    }
+
+    fn status(state: ServiceState, code: u32) -> ServiceStatus {
+        ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: if state == ServiceState::Running {
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code: ServiceExitCode::Win32(code),
+            checkpoint: 0,
+            wait_hint: Duration::from_secs(30),
+            process_id: None,
+        }
+    }
+
+    fn service_main(_args: Vec<OsString>) {
+        let handler = |event| match event {
+            ServiceControl::Stop | ServiceControl::Shutdown => {
+                stop_sender().send_replace(true);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        };
+        let Ok(handle) = service_control_handler::register(disql::service::WINDOWS_NAME, handler)
+        else {
+            return;
+        };
+        let _ = handle.set_service_status(status(ServiceState::Running, 0));
+
+        // The same arguments Windows started us with, but running `serve`.
+        let parsed = Cli::parse();
+        let cli = Cli {
+            command: Some(Cmd::Serve { listen: None }),
+            ..parsed
+        };
+        // Services start in C:\\Windows\\System32; work next to the config file instead.
+        if let Some(dir) = cli.config.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::env::set_current_dir(dir);
+        }
+        init_logging(&cli);
+        let code = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => match rt.block_on(run(cli)) {
+                Ok(()) => 0,
+                Err(e) => {
+                    tracing::error!("{e}");
+                    1
+                }
+            },
+            Err(_) => 1,
+        };
+        let _ = handle.set_service_status(status(ServiceState::Stopped, code));
+    }
 }

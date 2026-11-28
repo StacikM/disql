@@ -81,6 +81,8 @@ spread over several posts at once, because Discord rate-limits each channel sepa
   `CASE`, aggregates, `ALTER TABLE`, `PRIMARY KEY` / `UNIQUE` / `NOT NULL` / `DEFAULT` / `REFERENCES`, and 25 data types.
 - **Transactions** with `BEGIN` / `COMMIT` / `ROLLBACK`, crash recovery, and one transaction at a time across connections.
 - **Postgres-compatible server** (`disql serve`): connect with `psql`, DBeaver, or the Postgres library of almost any language.
+- **HTTP API** (also in `disql serve`): send SQL or use REST endpoints per table and get JSON back, with API keys
+  and read-only keys. Good for websites, bots and game plugins.
 - **Edit data in Discord**: post a JSON message to add a row, delete one to delete it, or use **Apps → Edit row**.
   Invalid rows get a ❌ reaction.
 - **Slash commands**: `/sql`, `/call`, `/tables`, `/describe`.
@@ -98,7 +100,7 @@ disql                      # first time: setup; after that: the SQL prompt
 disql setup                # run the setup questions again
 disql settings             # change settings from a menu
 disql repl                 # SQL prompt (with highlighting and Tab completion)
-disql serve                # Postgres server on 127.0.0.1:5432, plus the Discord bot
+disql serve                # Postgres server (:5432), HTTP API (:8080) and the Discord bot
 disql bot                  # only the Discord bot (slash commands, watching edits)
 disql exec "SELECT 1"      # run SQL once and print the result
 disql export backup.sql    # save everything to a file (.sql or .json)
@@ -214,6 +216,46 @@ const { rows } = await db.query("SELECT * FROM users WHERE id = $1", [1]);
 Postgres's own catalog tables don't exist, so tools that inspect them (like psql's `\d`) won't work.
 Use `SHOW TABLES;` and `SHOW COLUMNS FROM users;` instead.
 
+### HTTP API
+
+`disql serve` also runs a web API, on `http://127.0.0.1:8080` by default. Make a key first:
+**`disql settings` → API keys → Create a key**. The key is shown once; `disql.toml` only keeps a hash of it.
+Send it with every request as `Authorization: Bearer dsql_...`.
+
+| Request | What it does |
+|---|---|
+| `POST /query` `{"sql": "...", "params": [...]}` | Runs any SQL. `?` or `$1` in the SQL are filled in from `params` safely. |
+| `GET /tables` | Lists the tables and their columns. |
+| `GET /tables/users` | Lists rows. Filters: `?age=30`, `?age.gt=18` (also `gte`, `lt`, `lte`, `ne`, `like`), `?name=null`. Plus `order=-age`, `limit=10`, `offset=20`, `columns=id,name`. |
+| `GET /tables/users/1` | One row, by primary key. |
+| `POST /tables/users` | Inserts an object, or a list of objects. |
+| `PATCH /tables/users/1` | Changes the columns you send. |
+| `DELETE /tables/users/1` | Deletes the row. |
+| `POST /call/add_user` | Runs a stored procedure, with `[3, "carol"]` or `{"id": 3, "name": "carol"}`. |
+| `GET /health` | Checks it's running (no key needed). |
+
+```bash
+curl -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/tables/users?age.gt=18&order=-age"
+```
+
+```js
+// From a website or Node.js
+const res = await fetch("http://127.0.0.1:8080/query", {
+  method: "POST",
+  headers: { "Authorization": `Bearer ${KEY}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ sql: "SELECT * FROM users WHERE id = ?", params: [1] }),
+});
+const { results } = await res.json();   // results[0].rows → [{ id: 1, name: "alice", ... }]
+```
+
+- **Read-only keys** can use `GET` requests and `/query` with `SELECT`/`SHOW` only.
+- **Browsers** can only call the API from the websites you list under **websites (CORS)** in `disql settings`.
+- Each request runs on its own. To do several changes all-or-nothing, send them in one `/query`:
+  `BEGIN; ...; COMMIT`.
+- Errors come back as `{"error": "..."}` with a 4xx status (5xx if Discord had a problem).
+- To use it from other computers, set the address to `0.0.0.0:8080`, and put it behind HTTPS (like a reverse proxy
+  such as Caddy or nginx). Plain HTTP sends your keys unencrypted.
+
 ### From Rust
 
 ```toml
@@ -273,7 +315,8 @@ Slash commands need the **Manage Server** permission by default. You can change 
 | `token` | The bot's token |
 | `page_size`, `write_pages` | Rows per post, and how many posts per table take new rows at once |
 | `[access]` | `private`, plus the `roles` and `users` who can see the database |
-| `[postgres]` | `listen` address, `user` and `password` for `disql serve` |
+| `[postgres]` | `enabled`, `listen` address, `user` and `password` for the Postgres server in `disql serve` |
+| `[http]` | `enabled`, `listen` address, `cors_origins` (websites allowed from a browser) and API `keys` |
 | `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
 | `check_updates` | Look for a new version on startup (only prints a note) |
 | `[backups]` | `enabled`, `every_hours`, `keep`, `folder` and `discord` for automatic backups |

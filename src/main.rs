@@ -319,9 +319,45 @@ async fn run(cli: Cli) -> disql::Result<()> {
         }
         Cmd::Repl => repl(&db).await,
         Cmd::Serve { listen } => {
-            let listen = listen.unwrap_or(config.postgres.listen.clone());
+            let pg = config.postgres.clone();
+            let http = config.http.clone();
+            let listen = listen.unwrap_or(pg.listen.clone());
+            let postgres = async {
+                if pg.enabled {
+                    disql::pg::serve(db.clone(), &listen, &pg.user, &pg.password).await
+                } else {
+                    std::future::pending().await
+                }
+            };
+            let api = async {
+                if http.enabled {
+                    disql::http::serve(db.clone(), &http).await
+                } else {
+                    std::future::pending().await
+                }
+            };
+            if !pg.enabled && !http.enabled {
+                warn!(
+                    "both the Postgres server and the HTTP API are off; only the Discord bot is running"
+                );
+            }
+            println!(
+                "{}",
+                term::success("DisQL is running. Press Ctrl+C to stop.")
+            );
+            if pg.enabled {
+                println!("  Postgres: {listen}  (user `{}`)", pg.user);
+            }
+            if http.enabled {
+                println!(
+                    "  HTTP API: http://{}  ({} key(s))",
+                    http.listen,
+                    http.keys.len()
+                );
+            }
             tokio::select! {
-                r = disql::pg::serve(db.clone(), &listen, &config.postgres.user, &config.postgres.password) => r,
+                r = postgres => r,
+                r = api => r,
                 _ = tokio::signal::ctrl_c() => { info!("stopping..."); Ok(()) }
             }
         }

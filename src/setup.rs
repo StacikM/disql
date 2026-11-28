@@ -334,6 +334,14 @@ private = {private}
 roles = [{roles}]
 users = [{users}]
 
+[http]
+# A web API that `disql serve` runs: POST /query, /tables/<name>, /call/<procedure>.
+# Make API keys with `disql settings` → HTTP API keys.
+enabled = true
+listen = "127.0.0.1:8080"
+# Websites allowed to call it from a browser, like "https://mysite.com".
+cors_origins = []
+
 [postgres]
 # `disql serve` listens here for Postgres clients (psql, DBeaver, any Postgres library).
 listen = "127.0.0.1:5432"

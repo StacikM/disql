@@ -184,14 +184,41 @@ pub async fn run(path: &Path) -> Result<()> {
                 "backup_discord",
             ),
             (
-                format!("Postgres address ..... {}", c.postgres.listen),
+                format!("HTTP API ............. {}", on_off(c.http.enabled)),
+                "http",
+            ),
+            (
+                format!("  address ............ {}", c.http.listen),
+                "http_listen",
+            ),
+            (
+                format!("  API keys ........... {}", c.http.keys.len()),
+                "http_keys",
+            ),
+            (
+                format!(
+                    "  websites (CORS) .... {}",
+                    if c.http.cors_origins.is_empty() {
+                        "none".into()
+                    } else {
+                        c.http.cors_origins.join(", ")
+                    }
+                ),
+                "http_cors",
+            ),
+            (
+                format!("Postgres server ...... {}", on_off(c.postgres.enabled)),
+                "pg",
+            ),
+            (
+                format!("  address ............ {}", c.postgres.listen),
                 "pg_listen",
             ),
             (
-                format!("Postgres user ........ {}", c.postgres.user),
+                format!("  user ............... {}", c.postgres.user),
                 "pg_user",
             ),
-            (format!("Postgres password .... {pw}"), "pg_password"),
+            (format!("  password ........... {pw}"), "pg_password"),
             (
                 format!(
                     "Slash commands ....... {}",
@@ -325,6 +352,29 @@ pub async fn run(path: &Path) -> Result<()> {
                 set(&mut doc, "backups", "folder", f.trim());
             }
             "backup_discord" => set(&mut doc, "backups", "discord", !c.backups.discord),
+            "http" => set(&mut doc, "http", "enabled", !c.http.enabled),
+            "http_listen" => {
+                let a = input_text(
+                    "HTTP API address (127.0.0.1:8080 = only this computer, 0.0.0.0:8080 = everyone)",
+                    &c.http.listen,
+                    false,
+                )?;
+                set(&mut doc, "http", "listen", a.trim());
+            }
+            "http_cors" => {
+                let text = input_text(
+                    "Websites allowed to call the API from a browser, comma separated (like https://mysite.com; * = any; empty = none)",
+                    &c.http.cors_origins.join(", "),
+                    true,
+                )?;
+                let mut a = toml_edit::Array::new();
+                for o in text.split(',').map(str::trim).filter(|o| !o.is_empty()) {
+                    a.push(o.trim_end_matches('/'));
+                }
+                set(&mut doc, "http", "cors_origins", toml_edit::Value::Array(a));
+            }
+            "http_keys" => keys_menu(&mut doc, &c)?,
+            "pg" => set(&mut doc, "postgres", "enabled", !c.postgres.enabled),
             "pg_listen" => {
                 let a = input_text(
                     "Postgres address (127.0.0.1:5432 = only this computer)",
@@ -437,6 +487,85 @@ pub async fn run(path: &Path) -> Result<()> {
     }
 }
 
+/// Create or delete HTTP API keys.
+fn keys_menu(doc: &mut DocumentMut, c: &Config) -> Result<()> {
+    let mut items: Vec<String> = c
+        .http
+        .keys
+        .iter()
+        .map(|k| {
+            format!(
+                "🔑 {}{}",
+                k.name,
+                if k.read_only { " (read-only)" } else { "" }
+            )
+        })
+        .collect();
+    items.push("➕ Create a key".into());
+    items.push("↩ Back".into());
+    let pick = ask(|| {
+        Select::with_theme(&theme())
+            .with_prompt("HTTP API keys (pick a key to delete it)")
+            .items(&items)
+            .default(c.http.keys.len())
+            .interact()
+    })?;
+    if pick > c.http.keys.len() {
+        return Ok(());
+    }
+    if pick < c.http.keys.len() {
+        let name = c.http.keys[pick].name.clone();
+        let sure = ask(|| {
+            Confirm::with_theme(&theme())
+                .with_prompt(format!(
+                    "Delete key `{name}`? Programs using it will stop working."
+                ))
+                .default(false)
+                .interact()
+        })?;
+        if sure {
+            api_keys(doc)?.remove(pick);
+            println!("  Deleted `{name}`. Remember to save the settings.");
+        }
+        return Ok(());
+    }
+    let name: String = ask(|| {
+        Input::with_theme(&theme())
+            .with_prompt("A name for the key (like \"website\" or \"minecraft plugin\")")
+            .interact_text()
+    })?;
+    let read_only = ask(|| {
+        Confirm::with_theme(&theme())
+            .with_prompt("Read-only? (it can look at data but not change it)")
+            .default(false)
+            .interact()
+    })?;
+    let (key, hash) = crate::http::new_key();
+    let mut t = Table::new();
+    t.insert("name", value(name.trim()));
+    t.insert("sha256", value(hash));
+    t.insert("read_only", value(read_only));
+    api_keys(doc)?.push(t);
+    println!();
+    println!("  Your new API key (copy it now, it won't be shown again):");
+    println!();
+    println!("    {key}");
+    println!();
+    println!("  Send it as `Authorization: Bearer {key}`. Remember to save the settings.");
+    Ok(())
+}
+
+/// The `[[http.keys]]` list, created if it's missing.
+fn api_keys(doc: &mut DocumentMut) -> Result<&mut toml_edit::ArrayOfTables> {
+    table(doc, "http")
+        .entry("keys")
+        .or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| {
+            DisqlError::Config("`keys` under [http] should be a list of [[http.keys]]".into())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +583,15 @@ mod tests {
             (c.backups.keep, c.guild_id, c.access.roles),
             (3, 42, vec![1, 2])
         );
+
+        // API keys go in [[http.keys]] and are read back.
+        let mut t = Table::new();
+        t.insert("name", value("web"));
+        t.insert("sha256", value("ab"));
+        t.insert("read_only", value(true));
+        api_keys(&mut doc).unwrap().push(t);
+        let c: Config = toml::from_str(&doc.to_string()).unwrap();
+        assert_eq!(c.http.keys.len(), 1);
+        assert!(c.http.keys[0].read_only);
     }
 }

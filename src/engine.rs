@@ -429,6 +429,31 @@ impl Disql {
         Ok(())
     }
 
+    /// Every table's schema, sorted by name.
+    pub async fn schemas(&self) -> Vec<gluesql_core::data::Schema> {
+        let inner = self.inner.lock().await;
+        let mut out: Vec<_> = inner
+            .glue
+            .storage
+            .state
+            .tables
+            .values()
+            .map(|t| t.schema.clone())
+            .collect();
+        out.sort_by(|a, b| a.table_name.cmp(&b.table_name));
+        out
+    }
+
+    /// A stored procedure, by name (any letter case).
+    pub async fn procedure(&self, name: &str) -> Option<Procedure> {
+        let inner = self.inner.lock().await;
+        inner
+            .procedures
+            .iter()
+            .find(|(_, p)| p.name.eq_ignore_ascii_case(name))
+            .map(|(_, p)| p.clone())
+    }
+
     /// Procedure names, sorted.
     pub async fn procedure_names(&self) -> Vec<String> {
         let inner = self.inner.lock().await;

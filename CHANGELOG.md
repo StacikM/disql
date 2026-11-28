@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0
+
+- **HTTP API** in `disql serve` (port 8080): `POST /query` with SQL and `?`/`$1` parameters, REST endpoints per table
+  (list with filters, sorting and paging; get, insert, update, delete by primary key), and `POST /call/<procedure>`.
+  JSON in, JSON out.
+- **API keys**, made in `disql settings` → API keys: shown once, stored only as a hash, optionally read-only.
+- **CORS**: list the websites allowed to call the API from a browser.
+- The Postgres server and the HTTP API can each be turned off (`enabled` under `[postgres]` / `[http]`).
+
 ## v0.2.1
 
 - **Export:** `disql export [file.sql|file.json]` saves every table, row, trigger, procedure and function. Works while

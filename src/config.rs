@@ -48,6 +48,8 @@ pub struct Config {
     pub check_updates: bool,
     #[serde(default)]
     pub backups: crate::backup::BackupConfig,
+    #[serde(default)]
+    pub http: crate::http::HttpConfig,
 }
 
 /// Who can see the database's channels on Discord.
@@ -79,6 +81,9 @@ impl Default for AccessConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PostgresConfig {
+    /// Run the Postgres server in `disql serve`.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     #[serde(default = "default_listen")]
     pub listen: String,
     #[serde(default = "default_user")]
@@ -91,6 +96,7 @@ pub struct PostgresConfig {
 impl Default for PostgresConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             listen: default_listen(),
             user: default_user(),
             password: String::new(),
@@ -242,6 +248,8 @@ write_pages = 4
 check_updates = true
 
 [postgres]
+# Run the Postgres server in `disql serve`.
+enabled = true
 # Where `disql serve` listens for Postgres clients (psql, DBeaver, any Postgres library).
 listen = "127.0.0.1:5432"
 user = "disql"
@@ -268,6 +276,15 @@ keep = 7
 folder = "backups"
 # Also post a compressed copy in the _disql forum's "backups" post.
 discord = true
+
+[http]
+# A web API that `disql serve` runs next to the Postgres server: POST /query with SQL,
+# REST endpoints per table (/tables/users), and POST /call/<procedure>. See README.md.
+enabled = true
+listen = "127.0.0.1:8080"
+# Websites allowed to call the API from a browser, like "https://mysite.com" ("*" = any site).
+cors_origins = []
+# API keys are added with `disql settings` → HTTP API keys. Only a hash of each key is stored here.
 
 [discord_commands]
 # Slash commands: /sql, /call, /tables, /describe, and "Edit row" in a message's Apps menu.

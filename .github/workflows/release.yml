@@ -162,6 +162,7 @@ jobs:
             echo "VERSION=v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_ENV"
           fi
           echo "IMAGE=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+          echo "DOCKER_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         with:
@@ -192,7 +193,9 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # Docker style (0.3.1) and the release tag (v0.3.1), plus latest.
           tags: |
+            ${{ env.IMAGE }}:${{ env.DOCKER_VERSION }}
             ${{ env.IMAGE }}:${{ env.VERSION }}
             ${{ env.IMAGE }}:latest
           labels: |

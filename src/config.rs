@@ -39,6 +39,9 @@ pub struct Config {
     pub discord_commands: CommandsConfig,
     #[serde(default)]
     pub access: AccessConfig,
+    /// Check GitHub for a newer DisQL on startup (it only prints a note; it never updates by itself).
+    #[serde(default = "yes")]
+    pub check_updates: bool,
 }
 
 /// Who can see the database's channels on Discord.
@@ -211,6 +214,9 @@ tokens = []
 page_size = 500
 # How many pages per table get new rows at the same time.
 write_pages = 4
+
+# Look for a newer DisQL on startup. It only prints a note; run `disql update` to install it.
+check_updates = true
 
 [postgres]
 # Where `disql serve` listens for Postgres clients (psql, DBeaver, any Postgres library).

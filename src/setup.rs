@@ -355,6 +355,9 @@ database = {database}
 page_size = 500
 write_pages = 4
 
+# Look for a newer DisQL on startup. It only prints a note; run `disql update` to install it.
+check_updates = true
+
 [access]
 # Hide the database from everyone except the bots and these roles/users.
 private = {private}

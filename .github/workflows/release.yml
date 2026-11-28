@@ -140,5 +140,7 @@ jobs:
 
             Unpack it and run `disql` (double-click `disql.exe` on Windows). The first time, it asks a few questions to set everything up.
 
+            Already have DisQL? Run `disql update`. What's new: see [CHANGELOG.md](https://github.com/StacikM/disql/blob/main/CHANGELOG.md).
+
             **macOS:** the download isn't signed by Apple, so macOS blocks it at first. Run this once in the folder:
             `xattr -d com.apple.quarantine disql`

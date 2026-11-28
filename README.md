@@ -88,6 +88,7 @@ spread over several posts (and bots) at once, because Discord rate-limits each c
 - **Private by default**: only the bots and the roles/users you choose can see the database's channels.
 - **Several bot tokens** for faster writes (optional).
 - **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
+- **Updates**: tells you when there's a new version, and `disql update` installs it.
 
 ## Using it
 
@@ -99,7 +100,14 @@ disql serve                # Postgres server on 127.0.0.1:5432, plus the Discord
 disql bot                  # only the Discord bot (slash commands, watching edits)
 disql exec "SELECT 1"      # run SQL once and print the result
 disql --offline repl       # try it without Discord (nothing is saved)
+disql update               # update to the newest release
 ```
+
+### Updating
+
+DisQL checks for a new version when it starts and prints a note if there is one. It never updates by itself.
+Run `disql update` to download the new version, check it against the release's checksums, and replace the program.
+(`disql update --check` only looks.) To turn the startup check off, set `check_updates = false` in `disql.toml`.
 
 ### SQL basics
 
@@ -241,6 +249,7 @@ Slash commands need the **Manage Server** permission by default. You can change 
 | `[access]` | `private`, plus the `roles` and `users` who can see the database |
 | `[postgres]` | `listen` address, `user` and `password` for `disql serve` |
 | `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
+| `check_updates` | Look for a new version on startup (only prints a note) |
 
 Environment variables override the file: `DISQL_TOKENS` (comma separated), `DISQL_GUILD_ID`, `DISQL_DATABASE`,
 `DISQL_PG_PASSWORD`. `disql.toml` is in `.gitignore`, because it holds your bot tokens.

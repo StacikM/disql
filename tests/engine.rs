@@ -539,7 +539,10 @@ async fn errors_are_readable() {
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(e, "another row already has 4 in column `id`, which must be unique");
+    assert_eq!(
+        e,
+        "another row already has 4 in column `id`, which must be unique"
+    );
     let e = db
         .execute("INSERT INTO t VALUES (5, 'x')")
         .await

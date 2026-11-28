@@ -53,6 +53,15 @@ enum Cmd {
     },
     /// Run only the Discord bot (slash commands, watching for edits). No Postgres server.
     Bot,
+    /// Update DisQL to the newest release from GitHub.
+    Update {
+        /// Only check; don't download anything.
+        #[arg(long)]
+        check: bool,
+        /// Don't ask before installing.
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 #[tokio::main]
@@ -126,7 +135,22 @@ async fn run(cli: Cli) -> disql::Result<()> {
         return Ok(());
     }
 
+    if let Cmd::Update { check, yes } = command {
+        return update(check, yes).await;
+    }
+
     let config = Config::load(&cli.config)?;
+
+    // Quietly look for a newer version while everything else starts.
+    let wants_check = matches!(command, Cmd::Repl | Cmd::Serve { .. } | Cmd::Bot);
+    if wants_check && config.check_updates && std::env::var_os("DISQL_NO_UPDATE_CHECK").is_none() {
+        tokio::spawn(async {
+            if let Some(note) = disql::update::check_quietly().await {
+                eprintln!("\n  ⬆ {note}\n");
+            }
+        });
+    }
+
     let options = Options {
         sync: config.sync_config(),
         force: cli.force,
@@ -172,7 +196,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
     }
 
     let result = match command {
-        Cmd::Init | Cmd::Setup => unreachable!(),
+        Cmd::Init | Cmd::Setup | Cmd::Update { .. } => unreachable!(),
         Cmd::Exec { sql } => {
             let r = db.execute(&sql).await;
             match r {
@@ -209,6 +233,47 @@ async fn run(cli: Cli) -> disql::Result<()> {
         warn!("while closing: {e}");
     }
     result
+}
+
+async fn update(check_only: bool, yes: bool) -> disql::Result<()> {
+    use disql::update;
+    println!(
+        "You have DisQL {}. Checking GitHub for a newer one...",
+        update::CURRENT
+    );
+    let release = update::latest_release(std::time::Duration::from_secs(20)).await?;
+    if !update::is_newer(release.version(), update::CURRENT) {
+        println!(
+            "You're up to date (the newest release is {}).",
+            release.tag_name
+        );
+        return Ok(());
+    }
+    println!("{} is out: {}", release.tag_name, release.html_url);
+    if check_only {
+        println!("Run `disql update` to install it.");
+        return Ok(());
+    }
+    if !yes {
+        let go = tokio::task::block_in_place(|| {
+            dialoguer::Confirm::new()
+                .with_prompt(format!("Update to {}?", release.tag_name))
+                .default(true)
+                .interact()
+        })
+        .map_err(|e| disql::DisqlError::Config(e.to_string()))?;
+        if !go {
+            println!("Not updating.");
+            return Ok(());
+        }
+    }
+    let program = update::fetch_program(&release).await?;
+    update::install(&program)?;
+    println!(
+        "Updated to {}. Restart DisQL (and `disql serve` / `disql bot` if they're running) to use it.",
+        release.tag_name
+    );
+    Ok(())
 }
 
 const REPL_HELP: &str = "\

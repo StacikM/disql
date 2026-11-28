@@ -26,6 +26,7 @@ pub mod remote;
 pub mod setup;
 pub mod storage;
 pub mod sync;
+pub mod update;
 
 pub use engine::{Disql, External, ExternalOutcome, OpenReport, Options, Session};
 pub use error::{DisqlError, Result};

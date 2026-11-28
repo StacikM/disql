@@ -20,6 +20,7 @@ pub mod engine;
 pub mod error;
 pub mod mock;
 pub mod output;
+pub mod params;
 pub mod pg;
 pub mod remote;
 pub mod storage;

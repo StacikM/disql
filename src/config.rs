@@ -1,1 +1,199 @@
-//! TODO
+//! `disql.toml`, the settings file.
+//!
+//! ```toml
+//! guild_id = 123456789012345678   # the Discord server (right click it → Copy Server ID)
+//! database = "main"               # category name will be "DisQL: main"
+//! tokens = ["your-bot-token"]     # more tokens = faster writes. The first one runs slash commands.
+//!
+//! [postgres]
+//! listen = "127.0.0.1:5432"
+//! user = "disql"
+//! password = "change-me"
+//! ```
+//!
+//! Instead of putting tokens in the file, you can set `DISQL_TOKENS` (comma separated).
+//! `DISQL_GUILD_ID`, `DISQL_DATABASE` and `DISQL_PG_PASSWORD` work too.
+
+use crate::error::{DisqlError, Result};
+use serde::Deserialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub guild_id: u64,
+    #[serde(default = "default_database")]
+    pub database: String,
+    #[serde(default)]
+    pub tokens: Vec<String>,
+    /// Rows per page before it's marked full.
+    #[serde(default = "default_page_size")]
+    pub page_size: usize,
+    /// Pages per table taking new rows at the same time.
+    #[serde(default = "default_write_pages")]
+    pub write_pages: usize,
+    #[serde(default)]
+    pub postgres: PostgresConfig,
+    #[serde(default)]
+    pub discord_commands: CommandsConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostgresConfig {
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default = "default_user")]
+    pub user: String,
+    /// Leave empty to allow connecting without a password (only do that on 127.0.0.1).
+    #[serde(default)]
+    pub password: String,
+}
+
+impl Default for PostgresConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_listen(),
+            user: default_user(),
+            password: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandsConfig {
+    /// Register `/sql`, `/call`, `/tables`, `/describe` and the "Edit row" menu.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// If not empty, only these user IDs may use the commands. Otherwise anyone with
+    /// "Manage Server" can (change that in Server Settings → Integrations).
+    #[serde(default)]
+    pub allowed_users: Vec<u64>,
+}
+
+impl Default for CommandsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_users: Vec::new(),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+fn default_database() -> String {
+    "main".into()
+}
+fn default_page_size() -> usize {
+    500
+}
+fn default_write_pages() -> usize {
+    4
+}
+fn default_listen() -> String {
+    "127.0.0.1:5432".into()
+}
+fn default_user() -> String {
+    "disql".into()
+}
+
+impl Config {
+    /// Reads the file if it exists, then applies environment variables.
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut config: Config = if path.exists() {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| DisqlError::Config(format!("can't read {}: {e}", path.display())))?;
+            toml::from_str(&text)
+                .map_err(|e| DisqlError::Config(format!("{}: {e}", path.display())))?
+        } else {
+            toml::from_str("").expect("defaults")
+        };
+
+        if let Ok(tokens) = std::env::var("DISQL_TOKENS").or_else(|_| std::env::var("DISQL_TOKEN"))
+        {
+            config.tokens = tokens
+                .split(',')
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
+        if let Ok(id) = std::env::var("DISQL_GUILD_ID") {
+            config.guild_id = id
+                .trim()
+                .parse()
+                .map_err(|_| DisqlError::Config("DISQL_GUILD_ID must be a number".into()))?;
+        }
+        if let Ok(db) = std::env::var("DISQL_DATABASE") {
+            config.database = db;
+        }
+        if let Ok(pw) = std::env::var("DISQL_PG_PASSWORD") {
+            config.postgres.password = pw;
+        }
+        Ok(config)
+    }
+
+    /// Checks the settings needed to connect to Discord.
+    pub fn check_discord(&self) -> Result<()> {
+        if self.tokens.is_empty() {
+            return Err(DisqlError::Config(
+                "no bot token: add `tokens = [\"...\"]` to disql.toml or set DISQL_TOKENS".into(),
+            ));
+        }
+        if self.guild_id == 0 {
+            return Err(DisqlError::Config(
+                "no server: add `guild_id = ...` to disql.toml or set DISQL_GUILD_ID".into(),
+            ));
+        }
+        if self.database.trim().is_empty() || self.database.chars().count() > 80 {
+            return Err(DisqlError::Config(
+                "database name must be 1-80 characters".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn sync_config(&self) -> crate::SyncConfig {
+        crate::SyncConfig {
+            page_size: self.page_size.max(1),
+            write_pages: self.write_pages.max(1),
+        }
+    }
+}
+
+/// A starting `disql.toml`, written by `disql init`.
+pub const EXAMPLE: &str = r#"# DisQL settings. See README.md for how to make a bot and get these values.
+
+# The Discord server to store the database on (right click the server → Copy Server ID;
+# turn on Developer Mode in Discord's Advanced settings first).
+guild_id = 0
+
+# The database's name. Its category on the server is called "DisQL: <name>".
+database = "main"
+
+# Bot tokens. One is enough. More bots (all invited to the server) make writes faster,
+# because each bot has its own rate limits. The first one handles slash commands.
+# You can leave this empty and set DISQL_TOKENS="token1,token2" instead.
+tokens = []
+
+# Rows per page (forum post) before DisQL starts a new one.
+page_size = 500
+# How many pages per table get new rows at the same time.
+write_pages = 4
+
+[postgres]
+# Where `disql serve` listens for Postgres clients (psql, DBeaver, any Postgres library).
+listen = "127.0.0.1:5432"
+user = "disql"
+# Leave empty for no password (fine on 127.0.0.1, not on a public address).
+password = ""
+
+[discord_commands]
+# Slash commands: /sql, /call, /tables, /describe, and "Edit row" in a message's Apps menu.
+enabled = true
+# Only these Discord user IDs can use them. Empty = anyone with "Manage Server".
+allowed_users = []
+"#;

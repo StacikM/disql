@@ -135,7 +135,10 @@ pub fn load_state(snap: &Snapshot) -> Result<Loaded> {
                     out.warnings.push(LoadWarning {
                         thread: schema_thread,
                         message: Some(record.id),
-                        text: format!("two tables named `{}`, ignoring this one", schema.table_name),
+                        text: format!(
+                            "two tables named `{}`, ignoring this one",
+                            schema.table_name
+                        ),
                     });
                     continue;
                 }
@@ -311,12 +314,27 @@ pub fn table_topic(schema: &Schema) -> String {
     topic
 }
 
+/// A row: its table and key.
+type RowTarget = (TableId, Key);
+
 enum RowOp {
-    Send { thread: Id, body: String },
-    Edit { loc: Loc, body: String },
+    Send {
+        thread: Id,
+        body: String,
+    },
+    Edit {
+        loc: Loc,
+        body: String,
+    },
     /// Rewrite a row a person wrote (DisQL can't edit their message): post a new one and delete theirs.
-    Replace { thread: Id, old: Loc, body: String },
-    Delete { loc: Loc },
+    Replace {
+        thread: Id,
+        old: Loc,
+        body: String,
+    },
+    Delete {
+        loc: Loc,
+    },
 }
 
 impl RowOp {
@@ -493,24 +511,27 @@ async fn flush_rows(state: &mut State, remote: &dyn Remote, cfg: &SyncConfig) ->
 
     // Each thread has its own rate limit, so threads are written in parallel. Inside a
     // thread the requests go one after another. Threads are shared out between the bots.
-    let mut by_thread: BTreeMap<Id, Vec<((TableId, Key), RowOp)>> = BTreeMap::new();
+    let mut by_thread: BTreeMap<Id, Vec<(RowTarget, RowOp)>> = BTreeMap::new();
     for (target, op) in ops {
         by_thread.entry(op.thread()).or_default().push((target, op));
     }
     let bots = remote.bot_count().max(1);
-    let groups = by_thread.into_values().enumerate().map(|(i, ops)| async move {
-        let bot = i % bots;
-        let mut results = Vec::with_capacity(ops.len());
-        for (target, op) in ops {
-            let result = run_op(remote, bot, &op).await;
-            let failed = result.is_err();
-            results.push((target, op, result));
-            if failed {
-                break; // Leave the rest of this thread dirty.
+    let groups = by_thread
+        .into_values()
+        .enumerate()
+        .map(|(i, ops)| async move {
+            let bot = i % bots;
+            let mut results = Vec::with_capacity(ops.len());
+            for (target, op) in ops {
+                let result = run_op(remote, bot, &op).await;
+                let failed = result.is_err();
+                results.push((target, op, result));
+                if failed {
+                    break; // Leave the rest of this thread dirty.
+                }
             }
-        }
-        results
-    });
+            results
+        });
     let results: Vec<_> = join_all(groups).await.into_iter().flatten().collect();
 
     // Record where each row ended up.
@@ -570,14 +591,13 @@ async fn flush_rows(state: &mut State, remote: &dyn Remote, cfg: &SyncConfig) ->
         })
         .collect();
     for (id, channel, thread) in to_mark {
-        if remote.set_page_full(channel, thread, true).await.is_ok() {
-            if let Some(p) = state
+        if remote.set_page_full(channel, thread, true).await.is_ok()
+            && let Some(p) = state
                 .tables
                 .get_mut(&id)
                 .and_then(|t| t.pages.iter_mut().find(|p| p.thread == thread))
-            {
-                p.full = true;
-            }
+        {
+            p.full = true;
         }
     }
 

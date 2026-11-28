@@ -1,0 +1,299 @@
+use clap::{Parser, Subcommand};
+use disql::{
+    Disql, Options, Remote, Session,
+    config::{self, Config},
+    discord::{self, DiscordRemote},
+    mock::MockRemote,
+    render,
+};
+use rustyline::{DefaultEditor, error::ReadlineError};
+use std::{path::PathBuf, sync::Arc};
+use tracing::{error, info, warn};
+
+/// DisQL: a SQL database that stores its data on a Discord server.
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Settings file.
+    #[arg(short, long, global = true, default_value = "disql.toml")]
+    config: PathBuf,
+
+    /// Start even if another DisQL instance seems to be using the database
+    /// (use this if DisQL crashed less than 90 seconds ago).
+    #[arg(long, global = true)]
+    force: bool,
+
+    /// Don't connect to Discord: use a pretend server in memory (data is lost on exit).
+    #[arg(long, global = true)]
+    offline: bool,
+
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Write a starting disql.toml.
+    Init,
+    /// Type SQL and see the results (also runs the Discord bot in the background).
+    Repl,
+    /// Run SQL and print the results.
+    Exec {
+        /// The SQL. Separate statements with `;`.
+        sql: String,
+    },
+    /// Run the Postgres server, the Discord bot and slash commands.
+    Serve {
+        /// Where to listen (overrides disql.toml).
+        #[arg(long)]
+        listen: Option<String>,
+    },
+    /// Run only the Discord bot (slash commands, watching for edits). No Postgres server.
+    Bot,
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    let quiet_by_default = matches!(cli.command, Cmd::Exec { .. } | Cmd::Repl);
+    let filter = tracing_subscriber::EnvFilter::try_from_env("DISQL_LOG").unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(if quiet_by_default {
+            "warn,disql=warn"
+        } else {
+            "warn,disql=info"
+        })
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+
+    if let Err(e) = run(cli).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> disql::Result<()> {
+    if let Cmd::Init = cli.command {
+        if cli.config.exists() {
+            println!(
+                "{} already exists, not overwriting it.",
+                cli.config.display()
+            );
+        } else {
+            std::fs::write(&cli.config, config::EXAMPLE)
+                .map_err(|e| disql::DisqlError::Config(e.to_string()))?;
+            println!(
+                "Wrote {}. Fill in guild_id and tokens, then run `disql repl`.",
+                cli.config.display()
+            );
+        }
+        return Ok(());
+    }
+
+    let config = Config::load(&cli.config)?;
+    let options = Options {
+        sync: config.sync_config(),
+        force: cli.force,
+        ..Default::default()
+    };
+
+    // Connect to Discord (or the pretend server).
+    let (remote, discord): (Arc<dyn Remote>, Option<Arc<DiscordRemote>>) = if cli.offline {
+        eprintln!("Offline mode: using a pretend Discord server in memory. Nothing is saved.");
+        (Arc::new(MockRemote::new()), None)
+    } else {
+        let d = Arc::new(DiscordRemote::connect(&config).await?);
+        (d.clone(), Some(d))
+    };
+
+    eprintln!("Loading database `{}`...", config.database);
+    let (db, report) = Disql::open(remote, options).await?;
+    eprintln!(
+        "Loaded {} table(s), {} row(s).{}",
+        report.tables,
+        report.rows,
+        if report.recovered_transactions > 0 {
+            format!(
+                " Finished {} interrupted transaction(s).",
+                report.recovered_transactions
+            )
+        } else {
+            String::new()
+        }
+    );
+    for w in &report.warnings {
+        warn!("{} (thread {}, message {:?})", w.text, w.thread, w.message);
+    }
+
+    // The gateway bot: watches people's edits and answers slash commands.
+    if let Some(d) = &discord {
+        let (db, d, config) = (db.clone(), d.clone(), config.clone());
+        tokio::spawn(async move {
+            if let Err(e) = discord::run_bot(db, d, &config).await {
+                error!("Discord bot stopped: {e}");
+            }
+        });
+    }
+
+    let result = match cli.command {
+        Cmd::Init => unreachable!(),
+        Cmd::Exec { sql } => {
+            let r = db.execute(&sql).await;
+            match r {
+                Ok(outputs) => {
+                    for o in outputs {
+                        println!("{}\n", render(&o));
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Cmd::Repl => repl(&db).await,
+        Cmd::Serve { listen } => {
+            let listen = listen.unwrap_or(config.postgres.listen.clone());
+            tokio::select! {
+                r = disql::pg::serve(db.clone(), &listen, &config.postgres.user, &config.postgres.password) => r,
+                _ = tokio::signal::ctrl_c() => { info!("stopping..."); Ok(()) }
+            }
+        }
+        Cmd::Bot => {
+            if discord.is_none() {
+                return Err(disql::DisqlError::Config(
+                    "`bot` needs Discord; don't use --offline".into(),
+                ));
+            }
+            info!("bot running. Press Ctrl+C to stop.");
+            let _ = tokio::signal::ctrl_c().await;
+            Ok(())
+        }
+    };
+
+    if let Err(e) = db.close().await {
+        warn!("while closing: {e}");
+    }
+    result
+}
+
+const REPL_HELP: &str = "\
+Type SQL ending with `;` (it can span several lines). Some things to try:
+
+  CREATE TABLE users (id INT PRIMARY KEY, name TEXT, age INT);
+  INSERT INTO users VALUES (1, 'alice', 30), (2, 'bob', 25);
+  SELECT * FROM users WHERE age > 26;
+  BEGIN; UPDATE users SET age = age + 1; COMMIT;
+  SHOW TABLES;  SHOW COLUMNS FROM users;
+
+DisQL extras:
+  CREATE TRIGGER hi AFTER INSERT ON users NOTIFY general 'new user {new.name}';
+  CREATE PROCEDURE add_user(id, name) AS $$ INSERT INTO users VALUES (:id, :name, NULL) $$;
+  CALL add_user(3, 'carol');
+  SHOW TRIGGERS;  SHOW PROCEDURES;
+
+Commands: .tables  .help  .quit";
+
+async fn repl(db: &Disql) -> disql::Result<()> {
+    println!(
+        "DisQL {}. Type .help for help, .quit to leave.",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut editor = DefaultEditor::new().map_err(|e| disql::DisqlError::Config(e.to_string()))?;
+    let mut session: Session = db.session();
+    let mut buffer = String::new();
+    loop {
+        let prompt = match (buffer.is_empty(), session.in_transaction()) {
+            (true, false) => "disql> ",
+            (true, true) => "disql*> ",
+            (false, _) => "   ...> ",
+        };
+        let line = tokio::task::block_in_place(|| editor.readline(prompt));
+        let line = match line {
+            Ok(l) => l,
+            Err(ReadlineError::Interrupted) => {
+                buffer.clear();
+                continue;
+            }
+            Err(ReadlineError::Eof) => break,
+            Err(e) => return Err(disql::DisqlError::Config(e.to_string())),
+        };
+        let trimmed = line.trim();
+        if buffer.is_empty() {
+            match trimmed {
+                "" => continue,
+                ".quit" | ".exit" | "exit" | "quit" => break,
+                ".help" | "help" => {
+                    println!("{REPL_HELP}");
+                    continue;
+                }
+                ".tables" => {
+                    for t in db.table_names().await {
+                        println!("{t}");
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let _ = editor.add_history_entry(&line);
+        buffer.push_str(&line);
+        buffer.push('\n');
+        if !ends_statement(&buffer) {
+            continue;
+        }
+        let sql = std::mem::take(&mut buffer);
+        let started = std::time::Instant::now();
+        match session.execute(&sql).await {
+            Ok(outputs) => {
+                for o in &outputs {
+                    println!("{}", render(o));
+                }
+                println!("({:.2}s)\n", started.elapsed().as_secs_f64());
+            }
+            Err(e) => println!("error: {e}\n"),
+        }
+    }
+    if session.in_transaction() {
+        println!("Rolling back the open transaction.");
+    }
+    Ok(())
+}
+
+/// Whether the text ends with a `;` that isn't inside quotes or `$$`.
+fn ends_statement(sql: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut dollar = false;
+    let mut last = None;
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match (quote, dollar) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, true) if c == '$' && chars.get(i + 1) == Some(&'$') => {
+                dollar = false;
+                i += 1;
+            }
+            (None, true) => {}
+            (None, false) if c == '\'' || c == '"' => quote = Some(c),
+            (None, false) if c == '$' && chars.get(i + 1) == Some(&'$') => {
+                dollar = true;
+                i += 1;
+            }
+            (None, false) if c == '-' && chars.get(i + 1) == Some(&'-') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+        i += 1;
+    }
+    quote.is_none() && !dollar && last == Some(';')
+}

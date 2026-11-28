@@ -1,0 +1,43 @@
+DisQL License
+Copyright (c) 2026 StacikM. All rights reserved.
+
+This license covers DisQL: its source code, documentation and the programs
+built from it (together, "the Software").
+
+1. What you may do
+
+   a. Look at and study the source code.
+   b. Download, build and run the Software, for any purpose, including inside
+      your own projects (personal or commercial), as long as you follow
+      section 2.
+   c. Change the Software for your own use.
+   d. Send changes back to the official repository (for example as a pull
+      request). By doing so, you agree they are covered by this license.
+
+2. What you may not do
+
+   a. Sell the Software, or any copy or changed version of it, or charge money
+      for access to it. This includes selling it as part of a bundle, or
+      offering it as a paid hosted service where the Software is what people
+      pay for.
+   b. Re-upload, publish, mirror or share copies of the Software or changed
+      versions of it (source code or built programs) anywhere other than the
+      official repository, unless the copyright holder gives you written
+      permission first. Sharing a link to the official repository is fine.
+   c. Remove or change this license or the copyright notice.
+   d. Claim that you made the Software.
+
+3. No warranty
+
+   The Software is provided "as is", without warranty of any kind. The
+   copyright holder is not responsible for any damage, data loss or other
+   problems from using it, including anything Discord does to accounts or
+   servers used with it.
+
+4. Ending
+
+   If you break these terms, your permission to use the Software ends
+   automatically.
+
+To ask for permission for anything this license doesn't allow, contact the
+copyright holder through the official repository: https://github.com/StacikM/disql

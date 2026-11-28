@@ -10,7 +10,11 @@ use crate::{
     sync::{self, JournalRecord, LoadWarning, MetaThreads, SyncConfig},
 };
 use futures::future::BoxFuture;
-use gluesql_core::{data::{Key, Value}, prelude::Glue, store::Transaction};
+use gluesql_core::{
+    data::{Key, Value},
+    prelude::Glue,
+    store::Transaction,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::Arc,
@@ -85,11 +89,26 @@ pub struct OpenReport {
 /// A change made on Discord directly: a person posting, editing or deleting a message.
 #[derive(Debug, Clone)]
 pub enum External {
-    MessageCreated { thread: Id, message: Id, body: String },
-    MessageEdited { thread: Id, message: Id, body: String },
-    MessageDeleted { thread: Id, message: Id },
-    ThreadDeleted { thread: Id },
-    ChannelDeleted { channel: Id },
+    MessageCreated {
+        thread: Id,
+        message: Id,
+        body: String,
+    },
+    MessageEdited {
+        thread: Id,
+        message: Id,
+        body: String,
+    },
+    MessageDeleted {
+        thread: Id,
+        message: Id,
+    },
+    ThreadDeleted {
+        thread: Id,
+    },
+    ChannelDeleted {
+        channel: Id,
+    },
 }
 
 /// What happened with an [`External`] change.
@@ -108,6 +127,27 @@ pub(crate) struct Inner {
     pub triggers: Vec<(Id, Trigger)>,
     pub procedures: Vec<(Id, Procedure)>,
     lock_message: Option<Id>,
+}
+
+impl Inner {
+    fn column_types(&self) -> crate::params::Columns {
+        self.glue
+            .storage
+            .state
+            .tables
+            .values()
+            .map(|t| {
+                let cols = t
+                    .schema
+                    .column_defs
+                    .iter()
+                    .flatten()
+                    .map(|c| (c.name.clone(), c.data_type.clone()))
+                    .collect();
+                (t.schema.table_name.clone(), cols)
+            })
+            .collect()
+    }
 }
 
 struct Heartbeat(JoinHandle<()>);
@@ -310,10 +350,19 @@ impl Disql {
         names
     }
 
+    /// Every table's columns and their types.
+    pub async fn column_types(&self) -> crate::params::Columns {
+        self.inner.lock().await.column_types()
+    }
+
     /// Procedure names, sorted.
     pub async fn procedure_names(&self) -> Vec<String> {
         let inner = self.inner.lock().await;
-        let mut names: Vec<String> = inner.procedures.iter().map(|(_, p)| p.name.clone()).collect();
+        let mut names: Vec<String> = inner
+            .procedures
+            .iter()
+            .map(|(_, p)| p.name.clone())
+            .collect();
         names.sort();
         names
     }
@@ -348,13 +397,20 @@ impl Disql {
         let new_key = codec::row_key(&table.schema, &row)?.unwrap_or_else(|| key.clone());
         if new_key != key {
             if table.rows.contains_key(&new_key) {
-                return Err(DisqlError::Row("another row already has that primary key".into()));
+                return Err(DisqlError::Row(
+                    "another row already has that primary key".into(),
+                ));
             }
             // A new primary key: the old row goes, the new one gets the message.
             let loc = state.tables.get_mut(&id).unwrap().locs.remove(&key);
             state.put_row(id, key, None);
             if let Some(loc) = loc {
-                state.tables.get_mut(&id).unwrap().locs.insert(new_key.clone(), loc);
+                state
+                    .tables
+                    .get_mut(&id)
+                    .unwrap()
+                    .locs
+                    .insert(new_key.clone(), loc);
                 state.by_message.insert(message, (id, new_key.clone()));
             }
         }
@@ -420,7 +476,12 @@ impl Disql {
 
     /// Runs the triggers for some changes. Problems come back as notices, because the
     /// change itself already happened.
-    async fn fire_triggers(&self, inner: &mut Inner, changes: Vec<Change>, depth: usize) -> Vec<Output> {
+    async fn fire_triggers(
+        &self,
+        inner: &mut Inner,
+        changes: Vec<Change>,
+        depth: usize,
+    ) -> Vec<Output> {
         let mut notices = Vec::new();
         if inner.triggers.is_empty() {
             return notices;
@@ -468,21 +529,48 @@ impl Disql {
         notices
     }
 
-    async fn run_command(&self, inner: &mut Inner, cmd: Command, depth: usize) -> Result<Vec<Output>> {
+    async fn run_command(
+        &self,
+        inner: &mut Inner,
+        cmd: Command,
+        depth: usize,
+    ) -> Result<Vec<Output>> {
         let remote = self.remote.as_ref();
         match cmd {
             Command::CreateTrigger { trigger, replace } => {
                 if inner.glue.storage.state.table(&trigger.table).is_none() {
-                    return Err(DisqlError::Command(format!("table `{}` doesn't exist", trigger.table)));
+                    return Err(DisqlError::Command(format!(
+                        "table `{}` doesn't exist",
+                        trigger.table
+                    )));
                 }
                 let thread = inner.meta.get(MetaKind::Triggers)?;
                 let body = serde_json::to_string(&trigger).map_err(DisqlError::discord)?;
-                upsert_record(remote, thread, &mut inner.triggers, trigger, replace, &body, |t| &t.name, "trigger").await?;
+                upsert_record(
+                    remote,
+                    thread,
+                    &mut inner.triggers,
+                    trigger,
+                    replace,
+                    &body,
+                    |t| &t.name,
+                    "trigger",
+                )
+                .await?;
                 Ok(vec![done("CREATE TRIGGER")])
             }
             Command::DropTrigger { name, if_exists } => {
                 let thread = inner.meta.get(MetaKind::Triggers)?;
-                remove_record(remote, thread, &mut inner.triggers, &name, if_exists, |t| &t.name, "trigger").await?;
+                remove_record(
+                    remote,
+                    thread,
+                    &mut inner.triggers,
+                    &name,
+                    if_exists,
+                    |t| &t.name,
+                    "trigger",
+                )
+                .await?;
                 Ok(vec![done("DROP TRIGGER")])
             }
             Command::ShowTriggers => {
@@ -491,7 +579,9 @@ impl Disql {
                     .iter()
                     .map(|(_, t)| {
                         let action = match &t.action {
-                            TriggerAction::Notify { channel, text } => format!("NOTIFY #{channel} '{text}'"),
+                            TriggerAction::Notify { channel, text } => {
+                                format!("NOTIFY #{channel} '{text}'")
+                            }
                             TriggerAction::Sql { sql } => format!("DO {sql}"),
                         };
                         vec![
@@ -503,19 +593,43 @@ impl Disql {
                     })
                     .collect();
                 Ok(vec![Output::Rows {
-                    labels: vec!["name".into(), "table".into(), "events".into(), "action".into()],
+                    labels: vec![
+                        "name".into(),
+                        "table".into(),
+                        "events".into(),
+                        "action".into(),
+                    ],
                     rows,
                 }])
             }
             Command::CreateProcedure { procedure, replace } => {
                 let thread = inner.meta.get(MetaKind::Procedures)?;
                 let body = serde_json::to_string(&procedure).map_err(DisqlError::discord)?;
-                upsert_record(remote, thread, &mut inner.procedures, procedure, replace, &body, |p| &p.name, "procedure").await?;
+                upsert_record(
+                    remote,
+                    thread,
+                    &mut inner.procedures,
+                    procedure,
+                    replace,
+                    &body,
+                    |p| &p.name,
+                    "procedure",
+                )
+                .await?;
                 Ok(vec![done("CREATE PROCEDURE")])
             }
             Command::DropProcedure { name, if_exists } => {
                 let thread = inner.meta.get(MetaKind::Procedures)?;
-                remove_record(remote, thread, &mut inner.procedures, &name, if_exists, |p| &p.name, "procedure").await?;
+                remove_record(
+                    remote,
+                    thread,
+                    &mut inner.procedures,
+                    &name,
+                    if_exists,
+                    |p| &p.name,
+                    "procedure",
+                )
+                .await?;
                 Ok(vec![done("DROP PROCEDURE")])
             }
             Command::ShowProcedures => Ok(vec![Output::Rows {
@@ -538,14 +652,18 @@ impl Disql {
                     .iter()
                     .find(|(_, p)| p.name.eq_ignore_ascii_case(&name))
                     .map(|(_, p)| p.clone())
-                    .ok_or_else(|| DisqlError::Command(format!("procedure `{name}` doesn't exist")))?;
+                    .ok_or_else(|| {
+                        DisqlError::Command(format!("procedure `{name}` doesn't exist"))
+                    })?;
                 let values = if args.is_empty() {
                     Vec::new()
                 } else {
                     // Work out the arguments by SELECTing them, so any SQL expression works.
                     let out = inner.glue.execute(format!("SELECT {args}"))?;
                     match out.into_iter().next().map(Output::from) {
-                        Some(Output::Rows { mut rows, .. }) if !rows.is_empty() => rows.swap_remove(0),
+                        Some(Output::Rows { mut rows, .. }) if !rows.is_empty() => {
+                            rows.swap_remove(0)
+                        }
                         _ => Vec::new(),
                     }
                 };
@@ -575,19 +693,24 @@ impl Disql {
     }
 }
 
-fn read_records<T: for<'de> Deserialize<'de>>(snap: &crate::remote::Snapshot, kind: MetaKind) -> Vec<(Id, T)> {
+fn read_records<T: for<'de> Deserialize<'de>>(
+    snap: &crate::remote::Snapshot,
+    kind: MetaKind,
+) -> Vec<(Id, T)> {
     let Some((_, records)) = snap.meta_thread(kind) else {
         return Vec::new();
     };
     records
         .iter()
-        .filter_map(|r| match serde_json::from_str(codec::strip_code_block(&r.body)) {
-            Ok(t) => Some((r.id, t)),
-            Err(e) => {
-                warn!("unreadable {} message {}: {e}", kind.title(), r.id);
-                None
-            }
-        })
+        .filter_map(
+            |r| match serde_json::from_str(codec::strip_code_block(&r.body)) {
+                Ok(t) => Some((r.id, t)),
+                Err(e) => {
+                    warn!("unreadable {} message {}: {e}", kind.title(), r.id);
+                    None
+                }
+            },
+        )
         .collect()
 }
 
@@ -632,19 +755,27 @@ async fn remove_record<T>(
     name: impl Fn(&T) -> &String,
     what: &str,
 ) -> Result<()> {
-    match list.iter().position(|(_, t)| name(t).eq_ignore_ascii_case(target)) {
+    match list
+        .iter()
+        .position(|(_, t)| name(t).eq_ignore_ascii_case(target))
+    {
         Some(i) => {
             remote.delete(0, thread, list[i].0).await?;
             list.remove(i);
             Ok(())
         }
         None if if_exists => Ok(()),
-        None => Err(DisqlError::Command(format!("{what} `{target}` doesn't exist"))),
+        None => Err(DisqlError::Command(format!(
+            "{what} `{target}` doesn't exist"
+        ))),
     }
 }
 
 fn done(tag: &str) -> Output {
-    Output::Done { tag: tag.into(), rows: None }
+    Output::Done {
+        tag: tag.into(),
+        rows: None,
+    }
 }
 
 /// A message shown to the user without failing the statement (e.g. a trigger that broke).
@@ -675,9 +806,15 @@ fn change_value(change: &Change, name: &str) -> Option<Value> {
         _ => {}
     }
     let (row, column) = if let Some(c) = lower.strip_prefix("new.") {
-        { let _ = c; (change.new.as_ref(), &name[4..]) }
+        {
+            let _ = c;
+            (change.new.as_ref(), &name[4..])
+        }
     } else if let Some(c) = lower.strip_prefix("old.") {
-        { let _ = c; (change.old.as_ref(), &name[4..]) }
+        {
+            let _ = c;
+            (change.old.as_ref(), &name[4..])
+        }
     } else {
         (change.new.as_ref().or(change.old.as_ref()), name)
     };
@@ -701,8 +838,16 @@ fn change_value(change: &Change, name: &str) -> Option<Value> {
 fn apply_external(inner: &mut OwnedMutexGuard<Inner>, event: External) -> ExternalOutcome {
     let state = &mut inner.glue.storage.state;
     match event {
-        External::MessageCreated { thread, message, body }
-        | External::MessageEdited { thread, message, body } => {
+        External::MessageCreated {
+            thread,
+            message,
+            body,
+        }
+        | External::MessageEdited {
+            thread,
+            message,
+            body,
+        } => {
             let (id, old_key) = match state.by_message.get(&message) {
                 Some((id, key)) => (*id, Some(key.clone())),
                 None => match state.table_of_thread(thread) {
@@ -758,12 +903,11 @@ fn apply_external(inner: &mut OwnedMutexGuard<Inner>, event: External) -> Extern
             let Some((id, key)) = state.by_message.remove(&message) else {
                 return ExternalOutcome::Ignored;
             };
-            if let Some(t) = state.tables.get_mut(&id) {
-                if let Some(loc) = t.locs.remove(&key) {
-                    if let Some(p) = t.pages.iter_mut().find(|p| p.thread == loc.thread) {
-                        p.count = p.count.saturating_sub(1);
-                    }
-                }
+            if let Some(t) = state.tables.get_mut(&id)
+                && let Some(loc) = t.locs.remove(&key)
+                && let Some(p) = t.pages.iter_mut().find(|p| p.thread == loc.thread)
+            {
+                p.count = p.count.saturating_sub(1);
             }
             state.apply_row(id, key, None, true, false);
             ExternalOutcome::Applied
@@ -837,6 +981,14 @@ impl Session {
     /// Whether this session has a transaction open.
     pub fn in_transaction(&self) -> bool {
         self.guard.is_some()
+    }
+
+    /// Every table's columns and their types (works inside this session's transaction).
+    pub async fn column_types(&self) -> crate::params::Columns {
+        match &self.guard {
+            Some(g) => g.column_types(),
+            None => self.db.column_types().await,
+        }
     }
 
     pub fn database(&self) -> &Disql {

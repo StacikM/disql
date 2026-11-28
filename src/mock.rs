@@ -130,7 +130,11 @@ impl Remote for MockRemote {
         let meta = MetaKind::ALL
             .iter()
             .map(|kind| {
-                let (id, t) = s.meta.iter().find(|(_, t)| t.title == kind.title()).unwrap();
+                let (id, t) = s
+                    .meta
+                    .iter()
+                    .find(|(_, t)| t.title == kind.title())
+                    .unwrap();
                 (*kind, *id, records(t))
             })
             .collect();

@@ -95,9 +95,11 @@ fn is_special_float(s: &str) -> bool {
 
 /// The position of the primary key column, if the table has one.
 pub fn primary_key_index(schema: &Schema) -> Option<usize> {
-    schema.column_defs.as_ref()?.iter().position(|c| {
-        c.unique == Some(ColumnUniqueOption { is_primary: true })
-    })
+    schema
+        .column_defs
+        .as_ref()?
+        .iter()
+        .position(|c| c.unique == Some(ColumnUniqueOption { is_primary: true }))
 }
 
 /// Writes a row as JSON text, ready to be stored in a message.
@@ -118,8 +120,8 @@ pub fn encode_row(schema: &Schema, row: &[Value]) -> String {
 /// Reads JSON text from a message back into a row, checking it against the schema.
 pub fn decode_row(schema: &Schema, text: &str) -> Result<Vec<Value>> {
     let text = strip_code_block(text);
-    let json: Json = serde_json::from_str(text)
-        .map_err(|e| DisqlError::Row(format!("not valid JSON: {e}")))?;
+    let json: Json =
+        serde_json::from_str(text).map_err(|e| DisqlError::Row(format!("not valid JSON: {e}")))?;
     let Json::Object(mut map) = json else {
         return Err(DisqlError::Row("a row must be a JSON object".into()));
     };
@@ -181,14 +183,28 @@ pub fn value_to_sql_literal(value: &Value) -> String {
     match value {
         Value::Null => "NULL".into(),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-        Value::I8(_) | Value::I16(_) | Value::I32(_) | Value::I64(_) | Value::I128(_)
-        | Value::U8(_) | Value::U16(_) | Value::U32(_) | Value::U64(_) | Value::U128(_)
-        | Value::F32(_) | Value::F64(_) | Value::Decimal(_) => String::from(value),
+        Value::I8(_)
+        | Value::I16(_)
+        | Value::I32(_)
+        | Value::I64(_)
+        | Value::I128(_)
+        | Value::U8(_)
+        | Value::U16(_)
+        | Value::U32(_)
+        | Value::U64(_)
+        | Value::U128(_)
+        | Value::F32(_)
+        | Value::F64(_)
+        | Value::Decimal(_) => String::from(value),
         Value::Map(_) | Value::List(_) => quote(&value_to_json(value).to_string()),
         Value::Str(s) => quote(s),
         other => {
             let sql = other.to_sql();
-            if sql.is_empty() { quote(&String::from(other)) } else { sql }
+            if sql.is_empty() {
+                quote(&String::from(other))
+            } else {
+                sql
+            }
         }
     }
 }
@@ -226,7 +242,12 @@ mod tests {
         )
         .unwrap();
         let schema = glue.storage.items["t"].schema.clone();
-        let row = glue.storage.items["t"].rows.values().next().unwrap().clone();
+        let row = glue.storage.items["t"]
+            .rows
+            .values()
+            .next()
+            .unwrap()
+            .clone();
 
         let text = encode_row(&schema, &row);
         let back = decode_row(&schema, &text).unwrap();

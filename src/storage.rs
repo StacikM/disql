@@ -11,7 +11,9 @@ use crate::remote::Id;
 use gluesql_core::{
     ast::{ColumnDef, IndexOperator, OrderByExpr},
     chrono::Utc,
-    data::{CustomFunction as StructCustomFunction, Key, Schema, SchemaIndex, SchemaIndexOrd, Value},
+    data::{
+        CustomFunction as StructCustomFunction, Key, Schema, SchemaIndex, SchemaIndexOrd, Value,
+    },
     error::{AlterTableError, Error, IndexError, Result},
     store::{
         AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, NativeQuery,
@@ -329,9 +331,7 @@ impl StoreMut for DiscordStorage {
             }
             None => {
                 let id = state.next_id();
-                state
-                    .tables
-                    .insert(id, TableState::new(id, schema.clone()));
+                state.tables.insert(id, TableState::new(id, schema.clone()));
                 state.names.insert(schema.table_name.clone(), id);
                 state.dirty_tables.insert(id);
             }
@@ -423,7 +423,12 @@ impl AlterTable for DiscordStorage {
         )
     }
 
-    fn add_column(&mut self, table_name: &str, column_def: &ColumnDef, default: Value) -> Result<()> {
+    fn add_column(
+        &mut self,
+        table_name: &str,
+        column_def: &ColumnDef,
+        default: Value,
+    ) -> Result<()> {
         self.rewrite_table(
             table_name,
             |schema| {
@@ -494,7 +499,12 @@ impl Index for DiscordStorage {
 /// `CREATE INDEX` is accepted and saved with the schema so tools that make indexes don't
 /// break. Queries don't need it: they run on the in-memory copy.
 impl IndexMut for DiscordStorage {
-    fn create_index(&mut self, table_name: &str, index_name: &str, column: &OrderByExpr) -> Result<()> {
+    fn create_index(
+        &mut self,
+        table_name: &str,
+        index_name: &str,
+        column: &OrderByExpr,
+    ) -> Result<()> {
         let table = self.table_mut(table_name)?;
         if table.schema.indexes.iter().any(|i| i.name == index_name) {
             return Err(IndexError::IndexNameAlreadyExists(index_name.to_owned()).into());

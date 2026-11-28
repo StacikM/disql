@@ -44,7 +44,10 @@ pub struct Trigger {
 impl Trigger {
     pub fn fires_on(&self, table: &str, kind: ChangeKind) -> bool {
         self.table.eq_ignore_ascii_case(table)
-            && self.events.iter().any(|e| e.eq_ignore_ascii_case(kind.as_str()))
+            && self
+                .events
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(kind.as_str()))
     }
 }
 
@@ -57,14 +60,29 @@ pub struct Procedure {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    CreateTrigger { trigger: Trigger, replace: bool },
-    DropTrigger { name: String, if_exists: bool },
+    CreateTrigger {
+        trigger: Trigger,
+        replace: bool,
+    },
+    DropTrigger {
+        name: String,
+        if_exists: bool,
+    },
     ShowTriggers,
-    CreateProcedure { procedure: Procedure, replace: bool },
-    DropProcedure { name: String, if_exists: bool },
+    CreateProcedure {
+        procedure: Procedure,
+        replace: bool,
+    },
+    DropProcedure {
+        name: String,
+        if_exists: bool,
+    },
     ShowProcedures,
     /// `CALL name(args)`. The arguments are SQL expressions, worked out before running.
-    Call { name: String, args: String },
+    Call {
+        name: String,
+        args: String,
+    },
 }
 
 /// Splits SQL text into statements at `;`, ignoring semicolons inside quotes,
@@ -163,7 +181,9 @@ pub fn substitute_sql(sql: &str, lookup: impl Fn(&str) -> Option<String>) -> Str
             .is_some_and(|c| c.is_alphabetic() || *c == '_');
         if c == ':' && !prev_colon && next_ident {
             let mut end = i + 1;
-            while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_' || chars[end] == '.') {
+            while end < chars.len()
+                && (chars[end].is_alphanumeric() || chars[end] == '_' || chars[end] == '.')
+            {
                 end += 1;
             }
             let name: String = chars[i + 1..end].iter().collect();
@@ -250,7 +270,9 @@ impl<'a> Tokens<'a> {
         if c.is_alphanumeric() || c == '_' || c == '#' || c == '$' {
             let len: usize = rest
                 .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '#' || *c == '-' || *c == '$')
+                .take_while(|c| {
+                    c.is_alphanumeric() || *c == '_' || *c == '#' || *c == '-' || *c == '$'
+                })
                 .map(|c| c.len_utf8())
                 .sum();
             self.pos += len;
@@ -391,7 +413,9 @@ fn parse_trigger(t: &mut Tokens) -> Result<Trigger> {
     t.expect_keyword("AFTER")?;
     let mut events = Vec::new();
     loop {
-        let ev = t.name("event (INSERT, UPDATE or DELETE)")?.to_ascii_uppercase();
+        let ev = t
+            .name("event (INSERT, UPDATE or DELETE)")?
+            .to_ascii_uppercase();
         if !matches!(ev.as_str(), "INSERT" | "UPDATE" | "DELETE") {
             return Err(DisqlError::Command(format!(
                 "unknown trigger event `{ev}`: use INSERT, UPDATE or DELETE"
@@ -408,7 +432,11 @@ fn parse_trigger(t: &mut Tokens) -> Result<Trigger> {
         let channel = t.name("channel")?;
         let text = match t.next() {
             Some(Tok::Str(s)) => s,
-            _ => return Err(DisqlError::Command("NOTIFY needs a message in quotes".into())),
+            _ => {
+                return Err(DisqlError::Command(
+                    "NOTIFY needs a message in quotes".into(),
+                ));
+            }
         };
         TriggerAction::Notify {
             channel: channel.trim_start_matches('#').to_owned(),
@@ -417,7 +445,9 @@ fn parse_trigger(t: &mut Tokens) -> Result<Trigger> {
     } else if t.keyword("DO") {
         let sql = unwrap_dollar(t.rest()).to_owned();
         if sql.is_empty() {
-            return Err(DisqlError::Command("DO needs a SQL statement after it".into()));
+            return Err(DisqlError::Command(
+                "DO needs a SQL statement after it".into(),
+            ));
         }
         TriggerAction::Sql { sql }
     } else {
@@ -436,20 +466,18 @@ fn parse_trigger(t: &mut Tokens) -> Result<Trigger> {
 fn parse_procedure(t: &mut Tokens) -> Result<Procedure> {
     let name = t.name("procedure name")?;
     let mut params = Vec::new();
-    if t.punct('(') {
-        if !t.punct(')') {
-            loop {
-                params.push(t.name("parameter name")?);
-                // Allow types after the name (`name TEXT`); they're ignored.
-                while let Some(Tok::Word(_)) = t.peek() {
-                    t.next();
-                }
-                if t.punct(')') {
-                    break;
-                }
-                if !t.punct(',') {
-                    return Err(DisqlError::Command("expected `,` or `)`".into()));
-                }
+    if t.punct('(') && !t.punct(')') {
+        loop {
+            params.push(t.name("parameter name")?);
+            // Allow types after the name (`name TEXT`); they're ignored.
+            while let Some(Tok::Word(_)) = t.peek() {
+                t.next();
+            }
+            if t.punct(')') {
+                break;
+            }
+            if !t.punct(',') {
+                return Err(DisqlError::Command("expected `,` or `)`".into()));
             }
         }
     }
@@ -491,7 +519,10 @@ mod tests {
 
     #[test]
     fn parses_triggers() {
-        let c = parse_command("create trigger hi after insert or delete on users notify #general 'hi {new.name}'").unwrap();
+        let c = parse_command(
+            "create trigger hi after insert or delete on users notify #general 'hi {new.name}'",
+        )
+        .unwrap();
         assert_eq!(
             c,
             Some(Command::CreateTrigger {
@@ -507,9 +538,23 @@ mod tests {
                 }
             })
         );
-        let c = parse_command("CREATE OR REPLACE TRIGGER a AFTER UPDATE ON t DO INSERT INTO log VALUES (:new.id)").unwrap();
-        let Some(Command::CreateTrigger { trigger, replace: true }) = c else { panic!() };
-        assert_eq!(trigger.action, TriggerAction::Sql { sql: "INSERT INTO log VALUES (:new.id)".into() });
+        let c = parse_command(
+            "CREATE OR REPLACE TRIGGER a AFTER UPDATE ON t DO INSERT INTO log VALUES (:new.id)",
+        )
+        .unwrap();
+        let Some(Command::CreateTrigger {
+            trigger,
+            replace: true,
+        }) = c
+        else {
+            panic!()
+        };
+        assert_eq!(
+            trigger.action,
+            TriggerAction::Sql {
+                sql: "INSERT INTO log VALUES (:new.id)".into()
+            }
+        );
         assert!(parse_command("CREATE TRIGGER a AFTER SELECT ON t DO x").is_err());
         assert_eq!(parse_command("CREATE TABLE t (a INT)").unwrap(), None);
     }
@@ -530,11 +575,17 @@ mod tests {
         );
         assert_eq!(
             parse_command("CALL add('x', 1 + 2)").unwrap(),
-            Some(Command::Call { name: "add".into(), args: "'x', 1 + 2".into() })
+            Some(Command::Call {
+                name: "add".into(),
+                args: "'x', 1 + 2".into()
+            })
         );
         assert_eq!(
             parse_command("call noargs").unwrap(),
-            Some(Command::Call { name: "noargs".into(), args: "".into() })
+            Some(Command::Call {
+                name: "noargs".into(),
+                args: "".into()
+            })
         );
     }
 

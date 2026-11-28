@@ -1,1 +1,4 @@
 /target
+
+# Has your bot tokens in it
+disql.toml

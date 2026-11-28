@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <rect width="1280" height="640" fill="#1E1F22"/>
+  <rect x="0" y="600" width="1280" height="40" fill="#5865F2"/>
+  <image href="logo.svg" x="70" y="170" width="300" height="300"/>
+  <text x="410" y="300" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="128" font-weight="800" fill="#FFFFFF">DisQL</text>
+  <text x="414" y="370" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="36" fill="#B5BAC1">A SQL database stored on a Discord server</text>
+  <text x="414" y="432" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="28" fill="#949BA4">Forums are tables · posts are pages · messages are rows</text>
+</svg>

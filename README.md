@@ -1,9 +1,22 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="DisQL logo" width="140">
+
 # DisQL
 
-**A SQL database that keeps its data on a Discord server instead of on disk.**
+**A SQL database that stores its data on a Discord server instead of on disk.**
 
-You write normal SQL (`CREATE TABLE`, `INSERT`, `SELECT ... JOIN ... GROUP BY`, transactions, and more).
-DisQL turns it into Discord forums, posts and messages. You can also browse and edit the data right in Discord.
+[![Release](https://img.shields.io/github/v/release/StacikM/disql?color=5865F2&label=release)](https://github.com/StacikM/disql/releases/latest)
+[![CI](https://github.com/StacikM/disql/actions/workflows/ci.yml/badge.svg)](https://github.com/StacikM/disql/actions/workflows/ci.yml)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-5865F2)
+![Made with Rust](https://img.shields.io/badge/made%20with-Rust-dea584)
+[![License](https://img.shields.io/badge/license-source--available-lightgrey)](LICENSE)
+
+</div>
+
+Write normal SQL (tables, `JOIN`s, `GROUP BY`, transactions...) and DisQL keeps the data as **forums, posts and
+messages** on your Discord server. You can query it from your terminal, from any Postgres tool or library, with
+slash commands, or just browse and edit the rows in Discord.
 
 ```
 disql> CREATE TABLE users (id INT PRIMARY KEY, name TEXT, age INT);
@@ -15,167 +28,123 @@ disql> SELECT name FROM users WHERE age > 26;
 (1 row)
 ```
 
-## How it maps to Discord
+## Quick start
 
-| Database             | Discord                                                        |
-|----------------------|----------------------------------------------------------------|
-| Database             | A category on your server (`DisQL: main`)                      |
-| Table                | A **forum channel** in that category                           |
-| Page of rows         | A **forum post**, tagged 📄 `page` (and 🔒 `full` once it fills up) |
-| Row                  | A **message** in a post, written as JSON: `{"id":1,"name":"alice"}` |
-| Column               | A field in that JSON                                           |
-| Primary key          | The `PRIMARY KEY` column, or the message ID if there isn't one |
-| Schema, triggers, procedures | Posts in the `_disql` forum                            |
-| Trigger              | `CREATE TRIGGER`: runs SQL or posts in a channel when rows change |
-| Stored procedure     | `CREATE PROCEDURE` + `CALL`, or `/call` in Discord            |
-| Transaction          | `BEGIN ... COMMIT`. Nothing reaches Discord until `COMMIT`, and a journal finishes it if DisQL crashes halfway |
-| Query                | Runs on a copy kept **in memory**, so reads don't wait for Discord |
+1. **Download** DisQL for your computer from the [latest release](https://github.com/StacikM/disql/releases/latest) and unpack it.
+2. **Make a Discord bot**: [Developer Portal](https://discord.com/developers/applications) → **New Application** →
+   **Bot** tab → **Reset Token** (copy it) → turn on **MESSAGE CONTENT INTENT**.
+3. **Run `disql`** (double-click `disql.exe` on Windows). It asks a few questions, sets everything up, and opens a SQL prompt.
 
-Rows are spread over several posts per table. Discord rate-limits each channel separately, so this lets DisQL
-write to many of them at once. Extra bot tokens give each bot its own limits, which makes writes faster still.
+That's it. To look around first without a bot, run `disql --offline repl`. It uses a pretend Discord kept in
+memory, so nothing is saved.
 
-## Ways to use it
+> **macOS:** the download isn't signed by Apple, so run `xattr -d com.apple.quarantine disql` once before starting it.
 
-- **`disql repl`**: type SQL in your terminal.
-- **`disql serve`**: a **Postgres-compatible server**. Connect with `psql`, DBeaver, or the Postgres library of any language (Python, Node, Java, Rust...).
-- **Slash commands in Discord**: `/sql`, `/call`, `/tables`, `/describe`, and **Apps → Edit row** on any row message.
-- **As a Rust library**: `disql::Disql`.
-- **By hand in Discord**: post a JSON message in a table's post to insert a row, or delete a message to delete it. DisQL picks it up straight away. Invalid rows get a ❌ reaction.
+## How it works
 
-## Setup
+```mermaid
+flowchart TD
+    S["Discord server"] --> C["Category 'DisQL: main'<br/><i>the database</i>"]
+    C --> M["Forum '_disql'<br/><i>schemas, triggers, procedures, journal, lock</i>"]
+    C --> T1["Forum 'users'<br/><i>a table</i>"]
+    C --> T2["Forum 'posts'<br/><i>another table</i>"]
+    T1 --> P1["Post 'page 1'<br/><i>a page of rows</i>"]
+    T1 --> P2["Post 'page 2'"]
+    P1 --> R1["Message: id 1, name alice<br/><i>a row, stored as JSON</i>"]
+    P1 --> R2["Message: id 2, name bob"]
+```
 
-### The easy way
+| Database | On Discord |
+|---|---|
+| Database | A category (`DisQL: main`) |
+| Table | A **forum channel** |
+| Page of rows | A **forum post**, tagged 📄 `page` (and 🔒 `full` when it's full) |
+| Row | A **message**, written as JSON: `{"id":1,"name":"alice"}` |
+| Primary key | The `PRIMARY KEY` column, or the message ID if there isn't one |
+| Schemas, triggers, procedures | Posts in the `_disql` forum |
+| Transaction | `BEGIN ... COMMIT`. Nothing reaches Discord before `COMMIT`, and a journal finishes it if DisQL crashes halfway |
 
-1. **Download** DisQL for your computer from the [Releases page](https://github.com/StacikM/disql/releases):
-   Windows, macOS (Apple chip or Intel) or Linux (x64 or ARM). Unpack it.
-   - macOS: run `xattr -d com.apple.quarantine disql` once, because the download isn't signed by Apple.
-2. **Make a Discord bot**: go to <https://discord.com/developers/applications> → **New Application** → **Bot** tab →
-   **Reset Token** (copy it), and turn on **MESSAGE CONTENT INTENT**.
-3. **Run `disql`** (or double-click `disql.exe`). The first time, it runs `disql setup`. That:
-   - checks your token and the Message Content Intent,
-   - gives you the invite link and lets you pick the server,
-   - asks who may see the database (roles, users),
-   - makes a Postgres password, and writes `disql.toml`.
+```mermaid
+flowchart LR
+    A["Terminal<br/>disql repl"] --> D
+    B["Postgres tools & libraries<br/>psql, DBeaver, Python, Node..."] -->|Postgres protocol| D
+    E["Slash commands<br/>/sql /call /tables"] --> D
+    D["DisQL<br/><i>whole database in memory</i>"] <-->|"loads on start,<br/>writes every change"| F["Discord server"]
+```
 
-You can run `disql setup` again any time to change things.
+Queries run on a copy of the database kept in memory, so reads are instant. Every change is written to Discord,
+spread over several posts (and bots) at once, because Discord rate-limits each channel separately.
 
-### Building it yourself
+## Features
 
-You need [Rust](https://rustup.rs). It works on Windows, macOS and Linux.
+- **Real SQL**, powered by [GlueSQL](https://github.com/gluesql/gluesql): `JOIN`, `GROUP BY`, `HAVING`, subqueries,
+  `CASE`, aggregates, `ALTER TABLE`, `PRIMARY KEY` / `UNIQUE` / `NOT NULL` / `DEFAULT` / `REFERENCES`, and 25 data types.
+- **Transactions** with `BEGIN` / `COMMIT` / `ROLLBACK`, crash recovery, and one transaction at a time across connections.
+- **Postgres-compatible server** (`disql serve`): connect with `psql`, DBeaver, or the Postgres library of almost any language.
+- **Edit data in Discord**: post a JSON message to add a row, delete one to delete it, or use **Apps → Edit row**.
+  Invalid rows get a ❌ reaction.
+- **Slash commands**: `/sql`, `/call`, `/tables`, `/describe`.
+- **Triggers** that run SQL or post a message when rows change, and **stored procedures**.
+- **Private by default**: only the bots and the roles/users you choose can see the database's channels.
+- **Several bot tokens** for faster writes (optional).
+- **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
+
+## Using it
 
 ```bash
-git clone https://github.com/StacikM/disql
-cd disql
-cargo build --release
-```
-
-The program is at `target/release/disql` (`disql.exe` on Windows). The first build takes a few minutes, because
-it compiles about 300 libraries. Builds after that take seconds.
-
-### Inviting the bot by hand
-
-`disql setup` prints this link with your Application ID filled in:
-
-```
-https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=326686059600
-```
-
-That asks for: View Channels, Manage Channels, Manage Roles (to hide the database), Send Messages,
-Send Messages in Threads, Create Public Threads, Manage Threads, Manage Messages, Read Message History,
-Attach Files, Add Reactions.
-
-For faster writes, make more bots and invite them all. One bot is fine for most uses.
-
-### Writing disql.toml by hand
-
-`disql init` writes a blank `disql.toml` with comments. Instead of putting tokens in it, you can set
-`DISQL_TOKENS="token1,token2"`. `disql.toml` is in `.gitignore`, so it won't be committed by accident.
-
-### Running
-
-```bash
-disql repl                 # type SQL
-disql serve                # Postgres server on 127.0.0.1:5432 + Discord bot
+disql                      # first time: setup; after that: the SQL prompt
+disql setup                # run the setup questions again
+disql repl                 # SQL prompt
+disql serve                # Postgres server on 127.0.0.1:5432, plus the Discord bot
 disql bot                  # only the Discord bot (slash commands, watching edits)
 disql exec "SELECT 1"      # run SQL once and print the result
+disql --offline repl       # try it without Discord (nothing is saved)
 ```
 
-To try DisQL without a bot, add `--offline`: it uses a pretend Discord in memory, and everything is gone when it exits.
+### SQL basics
 
-```bash
-disql --offline repl
+New to SQL? These cover most things:
+
+```sql
+CREATE TABLE users (id INT PRIMARY KEY, name TEXT NOT NULL, age INT, joined TIMESTAMP);
+INSERT INTO users VALUES (1, 'alice', 30, NOW());
+SELECT * FROM users WHERE age > 18 ORDER BY name;
+UPDATE users SET age = 31 WHERE id = 1;
+DELETE FROM users WHERE id = 1;
+SHOW TABLES;
+SHOW COLUMNS FROM users;
 ```
 
-### Connecting with Postgres tools
+Types to use: `INT` for whole numbers, `FLOAT` for decimals, `TEXT` for text, `BOOLEAN` for true/false,
+`TIMESTAMP` for dates and times. All types: `BOOLEAN`, `INT8/16/32`, `INT`, `INT128`, `UINT8`–`UINT128`, `FLOAT32`,
+`FLOAT`, `DECIMAL`, `TEXT`, `BYTEA`, `DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`, `UUID`, `INET`, `POINT`, `MAP`, `LIST`.
 
-```bash
-psql -h 127.0.0.1 -p 5432 -U disql
-```
-
-```python
-import psycopg2
-conn = psycopg2.connect(host="127.0.0.1", port=5432, user="disql", password="change-me")
-```
-
-Set a password in `[postgres]` in `disql.toml` (or `DISQL_PG_PASSWORD`) before listening on anything except `127.0.0.1`.
-Postgres's own catalog tables don't exist, so psql's `\d` doesn't work. Use `SHOW TABLES;` and `SHOW COLUMNS FROM users;`.
-
-## Who can see the data
-
-By default the database is **private**. DisQL sets its category and forums so that `@everyone` can't see them,
-and only these can:
-
-- the DisQL bots,
-- the roles and users listed under `[access]` in `disql.toml` (`disql setup` asks you),
-- server admins and the server owner. Discord doesn't allow hiding channels from them, so only give admin to people you trust.
-
-DisQL puts these permissions back every time it starts, so a changed list takes effect on the next start, and
-permissions someone changed by hand get reset. To manage the permissions yourself, set `private = false`; DisQL then
-leaves them alone.
-
-Slash commands (`/sql` etc.) need the **Manage Server** permission by default. You can change who can use them in
-**Server Settings → Integrations → your bot**, or limit them to certain users with `allowed_users` in `disql.toml`.
-
-## SQL
-
-DisQL uses the [GlueSQL](https://github.com/gluesql/gluesql) engine, so you get:
-
-- `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE` (rename table, add/drop/rename column)
-- `INSERT`, `UPDATE`, `DELETE`, `SELECT` with `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET`
-- `JOIN` (inner/left), `GROUP BY`, `HAVING`, `COUNT/SUM/AVG/MIN/MAX`, subqueries, `CASE`, lots of functions
-- `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `DEFAULT`, foreign keys (`REFERENCES`)
-- Types: `BOOLEAN`, `INT8/16/32`, `INT` (64-bit), `INT128`, `UINT8..UINT128`, `FLOAT32`, `FLOAT`, `DECIMAL`, `TEXT`, `BYTEA`,
-  `DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`, `UUID`, `INET`, `POINT`, `MAP`, `LIST`
-- Schemaless tables (`CREATE TABLE docs;` then `INSERT INTO docs VALUES ('{"any": "json"}')`)
-- `CREATE FUNCTION` (saved on Discord too)
-- `BEGIN` / `COMMIT` / `ROLLBACK`
-
-Not knowing which type to use? `INT` for whole numbers, `FLOAT` for decimals, `TEXT` for text, `BOOLEAN` for true/false,
-`TIMESTAMP` for dates and times.
+Schemaless tables work too: `CREATE TABLE docs;` then `INSERT INTO docs VALUES ('{"any": "json"}')`.
 
 ### Triggers
 
-Triggers run after rows change, whether the change came from SQL or from someone posting/deleting messages in Discord.
+Triggers run after rows change, whether the change came from SQL or from someone editing messages in Discord.
 
 ```sql
--- Post in #signups when a user is added. {new.col}, {old.col}, {table} and {event} get filled in.
+-- Post in #signups when a user is added. {new.col}, {old.col}, {table} and {event} are filled in.
 CREATE TRIGGER welcome AFTER INSERT ON users NOTIFY signups 'New user: {new.name}';
 
--- Run SQL. :new.col and :old.col become the row's values.
+-- Run SQL. :new.col and :old.col are the row's values.
 CREATE TRIGGER audit AFTER UPDATE OR DELETE ON users
     DO INSERT INTO audit_log VALUES (:old.id, :event);
 
 SHOW TRIGGERS;
+CREATE OR REPLACE TRIGGER welcome AFTER INSERT ON users NOTIFY signups 'Welcome {new.name}!';
 DROP TRIGGER welcome;
 ```
 
 ### Stored procedures
 
-A stored procedure is a saved list of SQL statements you run by name, with parameters. It's like a function for your database.
+A stored procedure is a saved list of SQL statements you run by name, like a function for your database.
 
 ```sql
 CREATE PROCEDURE add_user(id, name) AS $$
-    INSERT INTO users VALUES (:id, :name, NULL);
+    INSERT INTO users VALUES (:id, :name, NULL, NOW());
     SELECT * FROM users WHERE id = :id;
 $$;
 
@@ -184,7 +153,41 @@ SHOW PROCEDURES;
 DROP PROCEDURE add_user;
 ```
 
-## Using it as a Rust library
+### From other programs (Postgres protocol)
+
+Run `disql serve`, then connect like it's a Postgres database. The user is `disql`, and `disql setup` made the password
+(it's in `disql.toml`).
+
+```bash
+psql -h 127.0.0.1 -p 5432 -U disql
+```
+
+```python
+import psycopg2
+conn = psycopg2.connect(host="127.0.0.1", port=5432, user="disql", password="your-password")
+cur = conn.cursor()
+cur.execute("SELECT * FROM users WHERE age > %s", (18,))
+print(cur.fetchall())
+```
+
+```js
+// Node.js with the "pg" package
+const { Client } = require("pg");
+const db = new Client({ host: "127.0.0.1", port: 5432, user: "disql", password: "your-password" });
+await db.connect();
+const { rows } = await db.query("SELECT * FROM users WHERE id = $1", [1]);
+```
+
+Postgres's own catalog tables don't exist, so tools that inspect them (like psql's `\d`) won't work.
+Use `SHOW TABLES;` and `SHOW COLUMNS FROM users;` instead.
+
+### From Rust
+
+```toml
+[dependencies]
+disql = { git = "https://github.com/StacikM/disql" }
+tokio = { version = "1", features = ["full"] }
+```
 
 ```rust
 use std::sync::Arc;
@@ -202,7 +205,7 @@ async fn main() -> disql::Result<()> {
         println!("{}", disql::render(&result));
     }
 
-    // Transactions: give each user/connection its own session.
+    // Each connection or user should get its own session for transactions.
     let mut session = db.session();
     session.execute("BEGIN; UPDATE notes SET text = 'hi' WHERE id = 1; COMMIT").await?;
 
@@ -210,26 +213,120 @@ async fn main() -> disql::Result<()> {
 }
 ```
 
-Use `disql::mock::MockRemote::new()` instead of `DiscordRemote` for tests.
+For tests, use `disql::mock::MockRemote::new()` instead of `DiscordRemote`.
 
-## Good to know
+## Who can see the data
 
-- **Writes are slow-ish, reads are fast.** Every write is a Discord request, and Discord limits how many you can make
-  (roughly 5 messages per 5 seconds per post, 50 requests per second per bot). DisQL spreads writes over posts and bots
-  to go faster. Reads come from memory and are instant.
-- **One DisQL instance per database.** A second one refuses to start while the first is running, because they would
-  overwrite each other. Use `disql serve` and connect many clients to it instead. If DisQL crashed, wait 90 seconds or start with `--force`.
-- **Startup reads everything.** Discord gives 100 messages per request, so a table with 100,000 rows takes about 1,000 requests to load.
-- **People can only edit their own messages in Discord**, not the bot's. To change a row the bot wrote, use
-  **Apps → Edit row** on the message, `/sql UPDATE ...`, or delete the message and post a new one.
-- **Changes made in Discord while DisQL is off** (posted or deleted messages) are picked up at the next start.
-  Edits made while it's off are too, because DisQL reads every message when it starts.
-- **Limits:** 50 channels per category (DisQL makes `DisQL: main 2` etc. when one fills up), 500 channels per server,
-  2000 characters per message (longer rows go into an attached `row.json`).
-- Indexes (`CREATE INDEX`) are saved but not needed: queries already run in memory.
-- Using Discord as storage is against the spirit of Discord's Terms of Service. It's a fun project, so use a test
-  server and don't store anything important or private in it.
+The database is **private by default**. DisQL hides its category and forums from `@everyone`. Only these can see them:
+
+- the DisQL bots,
+- the roles and users under `[access]` in `disql.toml` (`disql setup` asks you),
+- server admins and the owner. Discord doesn't allow hiding channels from them, so only give admin to people you trust.
+
+DisQL puts these permissions back every time it starts. To manage them yourself, set `private = false`.
+
+Slash commands need the **Manage Server** permission by default. You can change that in
+**Server Settings → Integrations → your bot**, or limit the commands to certain users with `allowed_users`.
+
+## Configuration
+
+`disql setup` writes `disql.toml` for you. `disql init` writes a blank one with comments, if you'd rather fill it in yourself.
+
+| Setting | What it does |
+|---|---|
+| `guild_id` | The Discord server the database lives on |
+| `database` | The database's name. Its category is called `DisQL: <name>` |
+| `tokens` | Bot tokens. More tokens make writes faster |
+| `page_size`, `write_pages` | Rows per post, and how many posts per table take new rows at once |
+| `[access]` | `private`, plus the `roles` and `users` who can see the database |
+| `[postgres]` | `listen` address, `user` and `password` for `disql serve` |
+| `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
+
+Environment variables override the file: `DISQL_TOKENS` (comma separated), `DISQL_GUILD_ID`, `DISQL_DATABASE`,
+`DISQL_PG_PASSWORD`. `disql.toml` is in `.gitignore`, because it holds your bot tokens.
+
+### Inviting the bot by hand
+
+`disql setup` gives you this link with your Application ID filled in:
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=326686059600
+```
+
+It asks for: View Channels, Manage Channels, Manage Roles (to hide the database), Send Messages,
+Send Messages in Threads, Create Public Threads, Manage Threads, Manage Messages, Read Message History,
+Attach Files and Add Reactions.
+
+## Building from source
+
+You need [Rust](https://rustup.rs).
+
+```bash
+git clone https://github.com/StacikM/disql
+cd disql
+cargo build --release
+```
+
+The program ends up in `target/release/`. The first build takes a few minutes because it compiles about 300
+libraries. Later builds take seconds. Run the tests with `cargo test`; they use a pretend Discord, so no bot is needed.
+
+## FAQ
+
+<details>
+<summary><b>Is this allowed by Discord?</b></summary>
+
+Using Discord as a database goes against the spirit of Discord's Terms of Service, which are meant for chatting,
+not file storage. DisQL is a fun project. Use a server made for it, don't store anything important or private,
+and don't be surprised if Discord doesn't like it at large scale.
+</details>
+
+<details>
+<summary><b>How fast is it?</b></summary>
+
+Reads are instant, because the whole database is in memory. Writes take about as long as a Discord request
+(usually under a second for a few rows). Big inserts are spread over several posts at once. Discord allows roughly
+5 messages per 5 seconds per post and 50 requests per second per bot, so extra bot tokens help with lots of writes.
+Starting up reads every row: about one request per 100 rows.
+</details>
+
+<details>
+<summary><b>Can I lose data?</b></summary>
+
+Changes are saved to Discord before DisQL reports them done. If DisQL crashes in the middle of a transaction, a
+journal message lets it finish the transaction on the next start. You can still lose data the same ways any
+Discord content can disappear: someone with access deleting channels, or Discord removing the server or bot.
+Don't keep the only copy of anything important here.
+</details>
+
+<details>
+<summary><b>Can two programs use the same database at the same time?</b></summary>
+
+Not two copies of DisQL: the second one refuses to start, because they would overwrite each other's changes. Instead,
+run one `disql serve` and connect as many programs to it as you like. If DisQL crashed, wait 90 seconds or start with `--force`.
+</details>
+
+<details>
+<summary><b>Why can't I edit the bot's messages in Discord?</b></summary>
+
+Discord only lets people edit their own messages. To change a row the bot wrote, right-click it → **Apps → Edit row**,
+use `/sql UPDATE ...`, or delete the message and post a new one. Rows you posted yourself can be edited normally.
+</details>
+
+<details>
+<summary><b>How big can it get?</b></summary>
+
+A message holds 2000 characters; longer rows go into an attached `row.json`. A category holds 50 channels (DisQL makes
+`DisQL: main 2` and so on when one fills up), and a server holds 500 channels in total. Since everything is in memory,
+your computer's RAM limits the total size, though a lot of rows fit in a few hundred MB.
+</details>
+
+<details>
+<summary><b>Why Rust?</b></summary>
+
+It's fast, it builds a single program with nothing else to install, and it runs the same on Windows, macOS and Linux.
+</details>
 
 ## License
 
-Source-available. You can use it and change it for yourself, but you can't sell it or re-upload it elsewhere. See [LICENSE](LICENSE).
+Source-available, not open source. You can use DisQL and change it for yourself, including in your own projects.
+You can't sell it or re-upload it anywhere else. See [LICENSE](LICENSE) for the details.

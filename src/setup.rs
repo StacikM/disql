@@ -210,7 +210,33 @@ pub async fn run(path: &Path) -> Result<bool> {
             })?;
             roles = picked.into_iter().map(|i| pickable[i].id.get()).collect();
         }
-        if let Some(owner) = &app.owner {
+        if let Some(team) = &app.team {
+            // The app belongs to a Developer Team. Its `owner` is then a fake "team123..." user,
+            // so offer the team's real members instead (the team owner ticked to start with).
+            let members: Vec<_> = team
+                .members
+                .iter()
+                .filter(|m| m.membership_state == serenity::all::MembershipState::Accepted)
+                .collect();
+            if !members.is_empty() {
+                let names: Vec<String> = members.iter().map(|m| m.user.name.clone()).collect();
+                let ticked: Vec<bool> = members
+                    .iter()
+                    .map(|m| m.user.id == team.owner_user_id)
+                    .collect();
+                let picked = ask(|| {
+                    MultiSelect::with_theme(&theme())
+                        .with_prompt(format!(
+                            "Which members of the \"{}\" team may see it? (Space to tick, Enter to confirm)",
+                            team.name
+                        ))
+                        .items(&names)
+                        .defaults(&ticked)
+                        .interact()
+                })?;
+                users.extend(picked.into_iter().map(|i| members[i].user.id.get()));
+            }
+        } else if let Some(owner) = &app.owner {
             let me = ask(|| {
                 Confirm::with_theme(&theme())
                     .with_prompt(format!(

@@ -18,8 +18,8 @@ use serenity::all::{
     CreateInteractionResponse, CreateInteractionResponseMessage, CreateMessage, CreateModal,
     EditChannel, EditInteractionResponse, EditMessage, EditThread, EventHandler, ForumTagId,
     GatewayIntents, GetMessages, GuildChannel, GuildId, Http, InputTextStyle, Interaction, Message,
-    MessageId, MessageUpdateEvent, ModalInteraction, PartialGuildChannel, Permissions,
-    ReactionType, Ready, ThreadsData, UserId,
+    MessageId, MessageUpdateEvent, ModalInteraction, PartialGuildChannel, PermissionOverwrite,
+    PermissionOverwriteType, Permissions, ReactionType, Ready, RoleId, ThreadsData, UserId,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -75,6 +75,7 @@ pub struct DiscordRemote {
     bot_ids: HashSet<UserId>,
     guild: GuildId,
     category_name: String,
+    access: crate::config::AccessConfig,
     layout: Mutex<Layout>,
     web: reqwest::Client,
 }
@@ -108,6 +109,7 @@ impl DiscordRemote {
             bot_ids,
             guild,
             category_name: format!("DisQL: {}", config.database),
+            access: config.access.clone(),
             layout: Mutex::default(),
             web: reqwest::Client::new(),
         })
@@ -287,7 +289,9 @@ impl DiscordRemote {
             .guild
             .create_channel(
                 self.main(),
-                CreateChannel::new(name).kind(ChannelType::Category),
+                CreateChannel::new(name)
+                    .kind(ChannelType::Category)
+                    .permissions(self.overwrites()),
             )
             .await
             .map_err(err)?;
@@ -306,6 +310,83 @@ impl DiscordRemote {
         }
     }
 
+    /// The permissions DisQL puts on its channels: hidden from @everyone, visible to the bots
+    /// and to the roles/users in `[access]`. Empty when `private = false` (channels are left alone).
+    fn overwrites(&self) -> Vec<PermissionOverwrite> {
+        if !self.access.private {
+            return Vec::new();
+        }
+        let bot = Permissions::VIEW_CHANNEL
+            | Permissions::SEND_MESSAGES
+            | Permissions::SEND_MESSAGES_IN_THREADS
+            | Permissions::CREATE_PUBLIC_THREADS
+            | Permissions::MANAGE_THREADS
+            | Permissions::MANAGE_MESSAGES
+            | Permissions::MANAGE_CHANNELS
+            | Permissions::READ_MESSAGE_HISTORY
+            | Permissions::ATTACH_FILES
+            | Permissions::ADD_REACTIONS;
+        let person = Permissions::VIEW_CHANNEL
+            | Permissions::SEND_MESSAGES
+            | Permissions::SEND_MESSAGES_IN_THREADS
+            | Permissions::READ_MESSAGE_HISTORY
+            | Permissions::ATTACH_FILES
+            | Permissions::ADD_REACTIONS;
+        let mut out = vec![PermissionOverwrite {
+            allow: Permissions::empty(),
+            deny: Permissions::VIEW_CHANNEL,
+            // The @everyone role has the same ID as the server.
+            kind: PermissionOverwriteType::Role(RoleId::new(self.guild.get())),
+        }];
+        let mut bots: Vec<UserId> = self.bot_ids.iter().copied().collect();
+        bots.sort();
+        for id in bots {
+            out.push(PermissionOverwrite {
+                allow: bot,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(id),
+            });
+        }
+        for role in &self.access.roles {
+            out.push(PermissionOverwrite {
+                allow: person,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Role(RoleId::new(*role)),
+            });
+        }
+        for user in &self.access.users {
+            out.push(PermissionOverwrite {
+                allow: person,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(UserId::new(*user)),
+            });
+        }
+        out
+    }
+
+    /// Puts DisQL's permissions on a channel (replacing any others on it).
+    async fn lock_channel(&self, channel: ChannelId) -> Result<()> {
+        channel
+            .edit(
+                self.main(),
+                EditChannel::new().permissions(self.overwrites()),
+            )
+            .await
+            .map_err(|e| {
+                if error_code(&e) == Some(50013) {
+                    DisqlError::Config(
+                        "the bot isn't allowed to change channel permissions. Give it the \
+                         \"Manage Roles\" permission (or re-invite it with the link from \
+                         `disql setup`), or set `private = false` under [access]"
+                            .into(),
+                    )
+                } else {
+                    err(e)
+                }
+            })?;
+        Ok(())
+    }
+
     async fn create_forum(&self, name: &str, topic: &str) -> Result<GuildChannel> {
         let category = self.category_with_room().await?;
         let forum = self
@@ -316,7 +397,8 @@ impl DiscordRemote {
                     .kind(ChannelType::Forum)
                     .category(category)
                     .topic(topic)
-                    .default_auto_archive_duration(AutoArchiveDuration::OneWeek),
+                    .default_auto_archive_duration(AutoArchiveDuration::OneWeek)
+                    .permissions(self.overwrites()),
             )
             .await
             .map_err(err)?;
@@ -432,6 +514,23 @@ impl Remote for DiscordRemote {
             }
         };
         self.layout.lock().unwrap().meta_forum = Some(meta_forum);
+
+        // Lock the database's channels (also fixes ones made before `private` was turned on).
+        if self.access.private {
+            let mut ids: Vec<ChannelId> = category_ids.iter().copied().collect();
+            ids.extend(forums.iter().map(|c| c.id));
+            ids.push(meta_forum);
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                self.lock_channel(id).await?;
+            }
+            info!(
+                "database channels are private: visible to the bots, {} role(s) and {} user(s)",
+                self.access.roles.len(),
+                self.access.users.len()
+            );
+        }
 
         // All the posts in our forums: open ones, plus archived ones per forum.
         let forum_ids: HashSet<ChannelId> =

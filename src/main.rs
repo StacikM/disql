@@ -27,13 +27,16 @@ struct Cli {
     #[arg(long, global = true)]
     offline: bool,
 
+    /// What to do. With nothing: `setup` if there's no disql.toml yet, otherwise `repl`.
     #[command(subcommand)]
-    command: Cmd,
+    command: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Write a starting disql.toml.
+    /// Answer a few questions and get a working disql.toml (the easy way).
+    Setup,
+    /// Write a blank disql.toml to fill in by hand.
     Init,
     /// Type SQL and see the results (also runs the Discord bot in the background).
     Repl,
@@ -54,8 +57,23 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
-    let quiet_by_default = matches!(cli.command, Cmd::Exec { .. } | Cmd::Repl);
+    let mut cli = Cli::parse();
+    // Started with no command (e.g. double-clicked): set up first if needed, then open the REPL.
+    let double_clicked = cli.command.is_none();
+    if double_clicked {
+        if !cli.offline && !cli.config.exists() {
+            match disql::setup::run(&cli.config).await {
+                Ok(true) => {}
+                Ok(false) => return pause_and_exit(double_clicked, 0),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return pause_and_exit(double_clicked, 1);
+                }
+            }
+        }
+        cli.command = Some(Cmd::Repl);
+    }
+    let quiet_by_default = matches!(cli.command, Some(Cmd::Exec { .. } | Cmd::Repl));
     let filter = tracing_subscriber::EnvFilter::try_from_env("DISQL_LOG").unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(if quiet_by_default {
             "warn,disql=warn"
@@ -70,12 +88,28 @@ async fn main() {
 
     if let Err(e) = run(cli).await {
         eprintln!("error: {e}");
-        std::process::exit(1);
+        pause_and_exit(double_clicked, 1);
     }
 }
 
+/// When the program was double-clicked, keep the window open so the message can be read.
+fn pause_and_exit(double_clicked: bool, code: i32) {
+    if double_clicked && code != 0 {
+        eprintln!("Press Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    std::process::exit(code);
+}
+
 async fn run(cli: Cli) -> disql::Result<()> {
-    if let Cmd::Init = cli.command {
+    let mut command = cli.command.unwrap_or(Cmd::Repl);
+    if let Cmd::Setup = command {
+        if !disql::setup::run(&cli.config).await? {
+            return Ok(());
+        }
+        command = Cmd::Repl;
+    }
+    if let Cmd::Init = command {
         if cli.config.exists() {
             println!(
                 "{} already exists, not overwriting it.",
@@ -137,8 +171,8 @@ async fn run(cli: Cli) -> disql::Result<()> {
         });
     }
 
-    let result = match cli.command {
-        Cmd::Init => unreachable!(),
+    let result = match command {
+        Cmd::Init | Cmd::Setup => unreachable!(),
         Cmd::Exec { sql } => {
             let r = db.execute(&sql).await;
             match r {

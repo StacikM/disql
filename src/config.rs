@@ -37,6 +37,34 @@ pub struct Config {
     pub postgres: PostgresConfig,
     #[serde(default)]
     pub discord_commands: CommandsConfig,
+    #[serde(default)]
+    pub access: AccessConfig,
+}
+
+/// Who can see the database's channels on Discord.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessConfig {
+    /// Hide the database's category from everyone except the bots and the roles/users below.
+    /// Server admins can always see every channel; Discord doesn't allow hiding from them.
+    #[serde(default = "yes")]
+    pub private: bool,
+    /// Role IDs that can see (and hand-edit) the database.
+    #[serde(default)]
+    pub roles: Vec<u64>,
+    /// User IDs that can see (and hand-edit) the database.
+    #[serde(default)]
+    pub users: Vec<u64>,
+}
+
+impl Default for AccessConfig {
+    fn default() -> Self {
+        Self {
+            private: true,
+            roles: Vec::new(),
+            users: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,6 +218,15 @@ listen = "127.0.0.1:5432"
 user = "disql"
 # Leave empty for no password (fine on 127.0.0.1, not on a public address).
 password = ""
+
+[access]
+# Hide the database from everyone on the server except the bots and the roles/users below.
+# (Server admins can always see every channel; Discord doesn't allow hiding from them.)
+private = true
+# Role IDs that can see the database (right click a role → Copy Role ID).
+roles = []
+# User IDs that can see the database.
+users = []
 
 [discord_commands]
 # Slash commands: /sql, /call, /tables, /describe, and "Edit row" in a message's Apps menu.

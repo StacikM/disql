@@ -44,25 +44,22 @@ write to many of them at once. Extra bot tokens give each bot its own limits, wh
 
 ## Setup
 
-### 1. Make a Discord bot
+### The easy way
 
-1. Go to <https://discord.com/developers/applications> → **New Application**.
-2. **Bot** tab: click **Reset Token** and copy the token. Keep it secret.
-3. Same tab, under **Privileged Gateway Intents**: turn on **MESSAGE CONTENT INTENT**. DisQL needs it to read rows.
-4. Copy the **Application ID** from the **General Information** tab, then open this link with your ID filled in to invite the bot:
+1. **Download** DisQL for your computer from the [Releases page](https://github.com/StacikM/disql/releases):
+   Windows, macOS (Apple chip or Intel) or Linux (x64 or ARM). Unpack it.
+   - macOS: run `xattr -d com.apple.quarantine disql` once, because the download isn't signed by Apple.
+2. **Make a Discord bot**: go to <https://discord.com/developers/applications> → **New Application** → **Bot** tab →
+   **Reset Token** (copy it), and turn on **MESSAGE CONTENT INTENT**.
+3. **Run `disql`** (or double-click `disql.exe`). The first time, it runs `disql setup`. That:
+   - checks your token and the Message Content Intent,
+   - gives you the invite link and lets you pick the server,
+   - asks who may see the database (roles, users),
+   - makes a Postgres password, and writes `disql.toml`.
 
-   ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=326417624144
-   ```
+You can run `disql setup` again any time to change things.
 
-   That asks for: View Channels, Manage Channels, Send Messages, Send Messages in Threads, Create Public Threads,
-   Manage Threads, Manage Messages, Read Message History, Attach Files, Add Reactions.
-
-**Use a server just for DisQL** (or at least a private category), so people can't mess with the data by accident.
-
-For faster writes, make more bots the same way and invite them all. One bot is fine for most uses.
-
-### 2. Build
+### Building it yourself
 
 You need [Rust](https://rustup.rs). It works on Windows, macOS and Linux.
 
@@ -72,25 +69,29 @@ cd disql
 cargo build --release
 ```
 
-The program is at `target/release/disql` (`disql.exe` on Windows).
+The program is at `target/release/disql` (`disql.exe` on Windows). The first build takes a few minutes, because
+it compiles about 300 libraries. Builds after that take seconds.
 
-### 3. Configure
+### Inviting the bot by hand
 
-```bash
-disql init
+`disql setup` prints this link with your Application ID filled in:
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=326686059600
 ```
 
-This writes `disql.toml`. Fill in `guild_id` (right-click your server → **Copy Server ID**; turn on Developer Mode
-under Discord's **Advanced** settings first) and your bot token(s). To keep tokens out of the file, set an
-environment variable instead:
+That asks for: View Channels, Manage Channels, Manage Roles (to hide the database), Send Messages,
+Send Messages in Threads, Create Public Threads, Manage Threads, Manage Messages, Read Message History,
+Attach Files, Add Reactions.
 
-```bash
-export DISQL_TOKENS="token1,token2"
-```
+For faster writes, make more bots and invite them all. One bot is fine for most uses.
 
-`disql.toml` is in `.gitignore`, so it won't be committed by accident.
+### Writing disql.toml by hand
 
-### 4. Run
+`disql init` writes a blank `disql.toml` with comments. Instead of putting tokens in it, you can set
+`DISQL_TOKENS="token1,token2"`. `disql.toml` is in `.gitignore`, so it won't be committed by accident.
+
+### Running
 
 ```bash
 disql repl                 # type SQL
@@ -118,6 +119,22 @@ conn = psycopg2.connect(host="127.0.0.1", port=5432, user="disql", password="cha
 
 Set a password in `[postgres]` in `disql.toml` (or `DISQL_PG_PASSWORD`) before listening on anything except `127.0.0.1`.
 Postgres's own catalog tables don't exist, so psql's `\d` doesn't work. Use `SHOW TABLES;` and `SHOW COLUMNS FROM users;`.
+
+## Who can see the data
+
+By default the database is **private**. DisQL sets its category and forums so that `@everyone` can't see them,
+and only these can:
+
+- the DisQL bots,
+- the roles and users listed under `[access]` in `disql.toml` (`disql setup` asks you),
+- server admins and the server owner. Discord doesn't allow hiding channels from them, so only give admin to people you trust.
+
+DisQL puts these permissions back every time it starts, so a changed list takes effect on the next start, and
+permissions someone changed by hand get reset. To manage the permissions yourself, set `private = false`; DisQL then
+leaves them alone.
+
+Slash commands (`/sql` etc.) need the **Manage Server** permission by default. You can change who can use them in
+**Server Settings → Integrations → your bot**, or limit them to certain users with `allowed_users` in `disql.toml`.
 
 ## SQL
 

@@ -536,6 +536,7 @@ dependencies = [
  "im",
  "pgwire",
  "rand 0.10.4",
+ "regex",
  "reqwest",
  "rustyline",
  "serde",

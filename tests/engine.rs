@@ -494,3 +494,68 @@ async fn schemaless_tables_and_functions() {
         vec![vec![Value::I64(42)]]
     );
 }
+
+#[tokio::test]
+async fn small_tables_stay_on_one_page() {
+    let remote = MockRemote::new();
+    let db = open(&remote).await;
+    db.execute("CREATE TABLE t (id INT PRIMARY KEY)")
+        .await
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (1)").await.unwrap();
+    db.execute("INSERT INTO t VALUES (2)").await.unwrap();
+    db.execute("INSERT INTO t VALUES (3), (4), (5)")
+        .await
+        .unwrap();
+    let pages = |remote: &MockRemote| {
+        let server = remote.server.lock().unwrap();
+        server.tables.values().next().unwrap().threads.len()
+    };
+    assert_eq!(
+        pages(&remote),
+        1,
+        "a few rows don't need more than one page"
+    );
+
+    // A big insert is spread out (up to write_pages = 4 pages) so it's written in parallel.
+    let values: Vec<String> = (100..130).map(|i| format!("({i})")).collect();
+    db.execute(&format!("INSERT INTO t VALUES {}", values.join(",")))
+        .await
+        .unwrap();
+    assert_eq!(pages(&remote), 4);
+}
+
+#[tokio::test]
+async fn errors_are_readable() {
+    let remote = MockRemote::new();
+    let db = open(&remote).await;
+    db.execute(
+        "CREATE TABLE t (id INT PRIMARY KEY, name TEXT UNIQUE); INSERT INTO t VALUES (4, 'x')",
+    )
+    .await
+    .unwrap();
+    let e = db
+        .execute("INSERT INTO t VALUES (4, 'y')")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(e, "another row already has 4 in column `id`, which must be unique");
+    let e = db
+        .execute("INSERT INTO t VALUES (5, 'x')")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "another row already has 'x' in column `name`, which must be unique"
+    );
+    let e = db
+        .execute("REPLACE TRIGGER hi AFTER INSERT ON t DO SELECT 1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("syntax error: Unsupported statement REPLACE"),
+        "{e}"
+    );
+}

@@ -471,6 +471,7 @@ async fn flush_rows(state: &mut State, remote: &dyn Remote, cfg: &SyncConfig) ->
     dirty.sort();
 
     // Work out what to do for each row, and which page each new row goes to.
+    let mut batch: HashMap<Id, usize> = HashMap::new();
     let mut ops: Vec<((TableId, Key), RowOp)> = Vec::new();
     for (id, key) in dirty {
         let Some(table) = state.tables.get(&id) else {
@@ -485,12 +486,12 @@ async fn flush_rows(state: &mut State, remote: &dyn Remote, cfg: &SyncConfig) ->
         let op = match (body, loc) {
             (Some(body), Some(loc)) if loc.own => RowOp::Edit { loc, body },
             (Some(body), Some(old)) => RowOp::Replace {
-                thread: pick_page(state, id, remote, cfg).await?,
+                thread: pick_page(state, id, remote, cfg, &mut batch).await?,
                 old,
                 body,
             },
             (Some(body), None) => RowOp::Send {
-                thread: pick_page(state, id, remote, cfg).await?,
+                thread: pick_page(state, id, remote, cfg, &mut batch).await?,
                 body,
             },
             (None, Some(loc)) => RowOp::Delete { loc },
@@ -613,32 +614,38 @@ fn count_page(table: &mut TableState, thread: Id, delta: isize) {
     }
 }
 
-/// Picks the page with the most room for a new row, making new pages when needed.
-/// Also counts the row towards that page.
+/// Discord lets a channel take about 5 messages per 5 seconds. Up to this many new rows in one
+/// write go to the same page; past that, DisQL opens more pages to write them in parallel.
+const PAGE_BURST: usize = 5;
+
+/// Picks a page for a new row, making a new page when needed, and counts the row towards it.
+///
+/// `batch` counts the rows already given to each page in this write. A small write (a few rows)
+/// stays on one page, so small tables don't get a pile of nearly empty pages. A big write is
+/// spread over up to `write_pages` pages, because each page has its own rate limit.
 async fn pick_page(
     state: &mut State,
     id: TableId,
     remote: &dyn Remote,
     cfg: &SyncConfig,
+    batch: &mut HashMap<Id, usize>,
 ) -> Result<Id> {
     let table = state.tables.get_mut(&id).expect("table exists");
     let channel = table
         .channel
         .ok_or_else(|| DisqlError::Discord("table has no forum yet".into()))?;
-    let open = table
+    let is_open = |p: &Page| !p.full && p.count < cfg.page_size;
+    let open = table.pages.iter().filter(|p| is_open(p)).count();
+    let least_busy = table
         .pages
         .iter()
-        .filter(|p| !p.full && p.count < cfg.page_size)
-        .count();
-    let smallest = table
-        .pages
-        .iter()
-        .filter(|p| !p.full && p.count < cfg.page_size)
-        .map(|p| p.count)
+        .filter(|p| is_open(p))
+        .map(|p| batch.get(&p.thread).copied().unwrap_or(0))
         .min();
-    // Make a new page if there aren't enough open pages, and the open ones already have rows
-    // (so an empty table only gets one page to start with, and more as rows come in).
-    let need_page = open == 0 || (open < cfg.write_pages.max(1) && smallest.unwrap_or(0) > 0);
+    let need_page = match least_busy {
+        None => true,
+        Some(busy) => busy >= PAGE_BURST && open < cfg.write_pages.max(1),
+    };
     if need_page {
         let number = table.pages.len() + 1;
         let thread = remote
@@ -653,10 +660,11 @@ async fn pick_page(
     let page = table
         .pages
         .iter_mut()
-        .filter(|p| !p.full && p.count < cfg.page_size)
-        .min_by_key(|p| p.count)
+        .filter(|p| is_open(p))
+        .min_by_key(|p| (batch.get(&p.thread).copied().unwrap_or(0), p.count))
         .expect("there is an open page");
     page.count += 1;
+    *batch.entry(page.thread).or_default() += 1;
     Ok(page.thread)
 }
 

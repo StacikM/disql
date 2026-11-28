@@ -1,11 +1,14 @@
 name: Release
 
-# Push a version tag to build every platform and publish a GitHub Release:
-#   git tag v0.1.0
-#   git push origin v0.1.0
+# Two ways to build every platform and publish a GitHub Release:
+#   1. Push a version tag:
+#        git tag v0.1.0 && git push origin v0.1.0
+#   2. Push to the `release` branch. The version comes from Cargo.toml and the tag is made for you:
+#        git push origin main:release
 on:
   push:
     tags: ["v*"]
+    branches: [release]
 
 permissions:
   contents: write
@@ -38,6 +41,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_ENV"
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -65,7 +77,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="disql-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          name="disql-${VERSION}-${{ matrix.name }}"
           mkdir "$name"
           cp README.md LICENSE "$name/"
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -88,6 +100,17 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -96,8 +119,12 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt
 
+      # Creates the tag too, when it doesn't exist yet (release-branch builds).
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.VERSION }}
+          name: DisQL ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
           body: |
@@ -105,11 +132,11 @@ jobs:
 
             | Your computer | File |
             |---|---|
-            | Windows | `disql-${{ github.ref_name }}-windows-x64.zip` |
-            | Mac with Apple chip (M1/M2/M3/M4) | `disql-${{ github.ref_name }}-macos-arm64.tar.gz` |
-            | Mac with Intel chip | `disql-${{ github.ref_name }}-macos-x64.tar.gz` |
-            | Linux (any distro) | `disql-${{ github.ref_name }}-linux-x64.tar.gz` |
-            | Linux on ARM (Raspberry Pi etc.) | `disql-${{ github.ref_name }}-linux-arm64.tar.gz` |
+            | Windows | `disql-${{ env.VERSION }}-windows-x64.zip` |
+            | Mac with Apple chip (M1/M2/M3/M4) | `disql-${{ env.VERSION }}-macos-arm64.tar.gz` |
+            | Mac with Intel chip | `disql-${{ env.VERSION }}-macos-x64.tar.gz` |
+            | Linux (any distro) | `disql-${{ env.VERSION }}-linux-x64.tar.gz` |
+            | Linux on ARM (Raspberry Pi etc.) | `disql-${{ env.VERSION }}-linux-arm64.tar.gz` |
 
             Unpack it and run `disql` (double-click `disql.exe` on Windows). The first time, it asks a few questions to set everything up.
 

@@ -506,6 +506,9 @@ mod tests {
         );
         assert!(plist.contains("<string>com.ctk.disql</string>"));
         assert!(plist.contains("<string>/Users/s/a&amp;b/disql.toml</string>"));
-        assert!(plist.contains("<string>/Users/s/a&amp;b/disql.log</string>"));
+        // The log path is joined with the system's separator (`\` when the test runs on Windows).
+        let log = log_file(Path::new("/Users/s/a&b/disql.toml"));
+        assert!(plist.contains(&format!("<string>{}</string>", xml(&log.display().to_string()))));
+        assert!(log.display().to_string().contains("a&b"));
     }
 }

@@ -1,0 +1,14 @@
+name: Feature request
+description: An idea for DisQL
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like DisQL to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why? What would you use it for?

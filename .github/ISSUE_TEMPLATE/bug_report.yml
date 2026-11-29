@@ -1,0 +1,43 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Security problems: please use [a private report](https://github.com/StacikM/disql/security/advisories/new) instead.
+        **Never paste your bot token, API keys or disql.toml here.**
+  - type: input
+    id: version
+    attributes:
+      label: DisQL version
+      description: Output of `disql --version`
+      placeholder: disql 0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options: [Windows, macOS, Linux, Docker, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: SQL statements or commands, if you have them.
+      render: sql
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Run with `DISQL_LOG=debug` for more detail. Remove anything private first.
+      render: text

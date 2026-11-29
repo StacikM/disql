@@ -88,6 +88,7 @@ spread over several posts at once, because Discord rate-limits each channel sepa
 - **Slash commands**: `/sql`, `/call`, `/tables`, `/describe`.
 - **Triggers** that run SQL or post a message when rows change, and **stored procedures**.
 - **Private by default**: only the bots and the roles/users you choose can see the database's channels.
+- **Optional encryption**: `disql encrypt` scrambles every row on Discord so only DisQL with your key can read it.
 - **Setup wizard**: `disql setup` checks your bot, finds your server and writes the config for you.
 - **Updates**: tells you when there's a new version, and `disql update` installs it.
 - **Runs 24/7**: `disql service install` (systemd, Windows service, launchd), or the Docker image.
@@ -108,6 +109,7 @@ disql export backup.sql    # save everything to a file (.sql or .json)
 disql import data.json     # load a .sql, .sql.gz, .json or SQLite file
 disql backup               # make a backup right now
 disql service install      # run `disql serve` in the background, starting with the computer
+disql encrypt              # encrypt every row on Discord (also: decrypt, rekey)
 disql --offline repl       # try it without Discord (nothing is saved)
 disql update               # update to the newest release
 ```
@@ -334,6 +336,26 @@ The database is **private by default**. DisQL hides its category and forums from
 
 DisQL puts these permissions back every time it starts. To manage them yourself, set `private = false`.
 
+### Encryption
+
+For extra safety, DisQL can encrypt every row message, so people who can see the channels (like server admins) only
+see `🔒 enc1:...` instead of your data:
+
+```bash
+disql encrypt     # makes a key, saves it in disql.toml, and encrypts every row
+disql rekey       # switches to a new key (rewrites every row)
+disql decrypt     # back to plain JSON
+```
+
+- It uses XChaCha20-Poly1305. Changed or damaged messages are refused instead of being read wrong.
+- Table names, columns, triggers and procedures stay readable; only the rows are encrypted.
+- Backups posted on Discord are encrypted too (`.sql.gz.enc`; `disql import` reads them with your key). Backup files
+  on your own disk stay plain.
+- You can still post a plain JSON row by hand: DisQL adds it and replaces your message with an encrypted one.
+- **Keep a copy of the key** (it's in `disql.toml` under `[encryption]`, or set `DISQL_KEY`). Without it, the rows on
+  Discord can't be read. Local backup files can always be restored.
+- Turning encryption on or off, or a new key, rewrites every row, which takes a while for big databases.
+
 Slash commands need the **Manage Server** permission by default. You can change that in
 **Server Settings → Integrations → your bot**, or limit the commands to certain users with `allowed_users`.
 
@@ -350,6 +372,7 @@ Slash commands need the **Manage Server** permission by default. You can change 
 | `page_size`, `write_pages` | Rows per post, and how many posts per table take new rows at once |
 | `[access]` | `private`, plus the `roles` and `users` who can see the database |
 | `[postgres]` | `enabled`, `listen` address, `user` and `password` for the Postgres server in `disql serve` |
+| `[encryption]` | `enabled`, `key` (or `DISQL_KEY`) and `old_keys`; see [Encryption](#encryption) |
 | `[http]` | `enabled`, `listen` address, `cors_origins` (websites allowed from a browser) and API `keys` |
 | `[discord_commands]` | Turn slash commands on or off, and limit them to certain users |
 | `check_updates` | Look for a new version on startup (only prints a note) |

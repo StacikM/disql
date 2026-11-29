@@ -78,6 +78,12 @@ enum Cmd {
     },
     /// Make a backup right now (to the backup folder and/or Discord, see [backups] in disql.toml).
     Backup,
+    /// Encrypt every row on Discord (makes a key if there isn't one). Keep the key safe!
+    Encrypt,
+    /// Turn encryption off: rewrite every row as plain JSON.
+    Decrypt,
+    /// Switch to a new encryption key and re-encrypt every row with it.
+    Rekey,
     /// Run `disql serve` in the background, starting with the computer (needs sudo / administrator).
     Service {
         #[command(subcommand)]
@@ -281,6 +287,67 @@ async fn run(cli: Cli) -> disql::Result<()> {
         return tokio::task::block_in_place(|| disql::service::run(action, &config));
     }
 
+    // Encryption commands: change the settings, then open the database, which rewrites every row
+    // that doesn't match them.
+    let mut finish_rekey = false;
+    if matches!(command, Cmd::Encrypt | Cmd::Decrypt | Cmd::Rekey) {
+        if !cli.config.exists() {
+            return Err(disql::DisqlError::Config(format!(
+                "{} doesn't exist. Run `disql setup` first",
+                cli.config.display()
+            )));
+        }
+        let before = Config::load(&cli.config)?;
+        let e = &before.encryption;
+        match command {
+            Cmd::Encrypt => {
+                let key = if e.key.trim().is_empty() {
+                    disql::crypto::new_key()
+                } else {
+                    e.key.clone()
+                };
+                disql::settings::write_encryption(&cli.config, true, &key, &e.old_keys)?;
+                println!(
+                    "{}",
+                    term::warning(
+                        "Encryption key saved in disql.toml. Keep a copy of it somewhere safe:"
+                    )
+                );
+                println!(
+                    "  without it, the rows on Discord can't be read. (Local backup files stay readable.)"
+                );
+            }
+            Cmd::Decrypt => {
+                if e.key.trim().is_empty() {
+                    return Err(disql::DisqlError::Config(
+                        "there's no encryption key in disql.toml, so there's nothing DisQL can decrypt".into(),
+                    ));
+                }
+                disql::settings::write_encryption(&cli.config, false, &e.key, &e.old_keys)?;
+            }
+            _ => {
+                if e.key.trim().is_empty() {
+                    return Err(disql::DisqlError::Config(
+                        "there's no encryption key yet: use `disql encrypt` first".into(),
+                    ));
+                }
+                let mut old = vec![e.key.clone()];
+                old.extend(e.old_keys.iter().cloned());
+                disql::settings::write_encryption(
+                    &cli.config,
+                    e.enabled,
+                    &disql::crypto::new_key(),
+                    &old,
+                )?;
+                finish_rekey = true;
+                println!(
+                    "{}",
+                    term::warning("New key saved in disql.toml. Keep a copy of it somewhere safe.")
+                );
+            }
+        }
+    }
+
     let config = Config::load(&cli.config)?;
 
     // Quietly look for a newer version while everything else starts.
@@ -299,6 +366,7 @@ async fn run(cli: Cli) -> disql::Result<()> {
         force: cli.force,
         // Exporting only reads, so it works even while `disql serve` runs.
         read_only: matches!(command, Cmd::Export { .. }),
+        cipher: Some(Arc::new(config.cipher()?)),
         ..Default::default()
     };
 
@@ -412,6 +480,23 @@ async fn run(cli: Cli) -> disql::Result<()> {
                 }
                 Err(e) => Err(e),
             }
+        }
+        Cmd::Encrypt | Cmd::Decrypt | Cmd::Rekey => {
+            // Opening the database already rewrote the rows.
+            if finish_rekey {
+                let e = &config.encryption;
+                disql::settings::write_encryption(&cli.config, e.enabled, &e.key, &[])?;
+            }
+            let what = match command {
+                Cmd::Encrypt => "Encrypted",
+                Cmd::Decrypt => "Decrypted",
+                _ => "Re-encrypted with the new key:",
+            };
+            println!(
+                "{}",
+                term::success(&format!("{what} {} row(s).", report.rewritten_rows))
+            );
+            Ok(())
         }
         Cmd::Backup => {
             match disql::backup::backup_now(&db, &config.backups, &config.database).await {

@@ -16,6 +16,7 @@ pub mod backup;
 pub mod codec;
 pub mod commands;
 pub mod config;
+pub mod crypto;
 pub mod discord;
 pub mod engine;
 pub mod error;

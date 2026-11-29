@@ -145,9 +145,15 @@ pub async fn backup_now(db: &Disql, cfg: &BackupConfig, database: &str) -> Resul
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         gz.write_all(sql.as_bytes())
             .map_err(|e| crate::DisqlError::Config(e.to_string()))?;
-        let bytes = gz
+        let mut bytes = gz
             .finish()
             .map_err(|e| crate::DisqlError::Config(e.to_string()))?;
+        // With encryption on, the copy on Discord is encrypted too (the file on disk stays plain).
+        let mut file_name = format!("{name}.gz");
+        if let Some(sealed) = db.cipher().await.seal_bytes(&bytes) {
+            bytes = sealed;
+            file_name.push_str(".enc");
+        }
         if bytes.len() > DISCORD_MAX_UPLOAD {
             warn!(
                 "the backup is {:.1} MB compressed, over Discord's 10 MB upload limit, so it wasn't posted",
@@ -159,8 +165,7 @@ pub async fn backup_now(db: &Disql, cfg: &BackupConfig, database: &str) -> Resul
                 export::summary(&data),
                 now_ms() / 1000
             );
-            db.post_backup(&text, &format!("{name}.gz"), bytes, cfg.keep)
-                .await?;
+            db.post_backup(&text, &file_name, bytes, cfg.keep).await?;
             done.push("posted it on Discord".into());
         }
     }

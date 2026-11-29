@@ -124,6 +124,8 @@ pub struct State {
 
     /// Row changes since the last time triggers ran.
     pub changes: Vector<Change>,
+    /// Encrypts row messages written to Discord (or leaves them plain).
+    pub cipher: std::sync::Arc<crate::crypto::Cipher>,
     next_id: u64,
 }
 

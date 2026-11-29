@@ -234,6 +234,20 @@ pub async fn run(path: &Path) -> Result<()> {
                 "slash_users",
             ),
             (
+                format!(
+                    "Encryption ........... {}",
+                    match (
+                        c.encryption.enabled,
+                        c.cipher().ok().and_then(|_| key_id(&c.encryption.key))
+                    ) {
+                        (true, Some(id)) => format!("on (key {id})"),
+                        (true, None) => "on, but the key is missing or invalid!".into(),
+                        (false, _) => "off".into(),
+                    }
+                ),
+                "encryption",
+            ),
+            (
                 format!("Update check ......... {}", on_off(c.check_updates)),
                 "updates",
             ),
@@ -446,6 +460,32 @@ pub async fn run(path: &Path) -> Result<()> {
                 }
             }
             "updates" => set(&mut doc, "", "check_updates", !c.check_updates),
+            "encryption" => {
+                if c.encryption.enabled {
+                    set(&mut doc, "encryption", "enabled", false);
+                    println!(
+                        "  Encryption off. Rows are turned back into plain JSON the next time DisQL starts."
+                    );
+                    println!(
+                        "  (Keep the key: it's still needed to read the encrypted rows until then.)"
+                    );
+                } else {
+                    if c.encryption.key.trim().is_empty() {
+                        set(&mut doc, "encryption", "key", crate::crypto::new_key());
+                        println!(
+                            "  Made a new encryption key and saved it in [encryption] in disql.toml."
+                        );
+                    }
+                    set(&mut doc, "encryption", "enabled", true);
+                    println!("  Encryption on. Every row is encrypted the next time DisQL starts.");
+                    println!(
+                        "  ⚠ Back up disql.toml (or the key in it) somewhere safe: without the key,"
+                    );
+                    println!(
+                        "    the data on Discord can't be read. Local backup files stay readable."
+                    );
+                }
+            }
             "page_size" => {
                 let n = input_number("Rows per page", c.page_size as u64, 1)?;
                 set(&mut doc, "", "page_size", n as i64);
@@ -485,6 +525,44 @@ pub async fn run(path: &Path) -> Result<()> {
             }
         }
     }
+}
+
+/// The short id of a key (shown so you can tell keys apart without showing the key).
+fn key_id(key: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(key.trim())
+        .ok()?;
+    use sha2::Digest;
+    Some(
+        sha2::Sha256::digest(&bytes)[..4]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// Writes the `[encryption]` settings into a config file, keeping its comments.
+pub fn write_encryption(path: &Path, enabled: bool, key: &str, old_keys: &[String]) -> Result<()> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| DisqlError::Config(format!("can't read {}: {e}", path.display())))?;
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| DisqlError::Config(format!("{}: {e}", path.display())))?;
+    set(&mut doc, "encryption", "enabled", enabled);
+    set(&mut doc, "encryption", "key", key);
+    let mut a = toml_edit::Array::new();
+    for k in old_keys {
+        a.push(k.as_str());
+    }
+    set(
+        &mut doc,
+        "encryption",
+        "old_keys",
+        toml_edit::Value::Array(a),
+    );
+    std::fs::write(path, doc.to_string())
+        .map_err(|e| DisqlError::Config(format!("can't write {}: {e}", path.display())))
 }
 
 /// Create or delete HTTP API keys.

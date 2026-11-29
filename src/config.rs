@@ -50,6 +50,21 @@ pub struct Config {
     pub backups: crate::backup::BackupConfig,
     #[serde(default)]
     pub http: crate::http::HttpConfig,
+    #[serde(default)]
+    pub encryption: EncryptionConfig,
+}
+
+/// Encryption of row messages on Discord. See [`crate::crypto`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptionConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 32 bytes, base64. `DISQL_KEY` overrides it.
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub old_keys: Vec<String>,
 }
 
 /// Who can see the database's channels on Discord.
@@ -200,6 +215,11 @@ impl Config {
         if let Ok(listen) = std::env::var("DISQL_HTTP_LISTEN") {
             config.http.listen = listen;
         }
+        if let Ok(key) = std::env::var("DISQL_KEY")
+            && !key.trim().is_empty()
+        {
+            config.encryption.key = key;
+        }
         Ok(config)
     }
 
@@ -222,6 +242,12 @@ impl Config {
             ));
         }
         Ok(())
+    }
+
+    /// The encryption settings, ready to use.
+    pub fn cipher(&self) -> Result<crate::crypto::Cipher> {
+        let e = &self.encryption;
+        crate::crypto::Cipher::new(e.enabled, Some(&e.key), &e.old_keys)
     }
 
     pub fn sync_config(&self) -> crate::SyncConfig {
@@ -283,6 +309,15 @@ keep = 7
 folder = "backups"
 # Also post a compressed copy in the _disql forum's "backups" post.
 discord = true
+
+[encryption]
+# Scramble every row message on Discord, so only DisQL (with the key below) can read them.
+# Turn it on with `disql encrypt`, off with `disql decrypt`, new key with `disql rekey`.
+# KEEP A COPY OF THE KEY SOMEWHERE SAFE: without it, encrypted rows can't be read.
+enabled = false
+key = ""
+# Older keys, still used to read rows written before a rekey.
+old_keys = []
 
 [http]
 # A web API that `disql serve` runs next to the Postgres server: POST /query with SQL,

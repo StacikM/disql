@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.0
+
+- **Encryption:** `disql encrypt` scrambles every row message on Discord with XChaCha20-Poly1305 (key in
+  `[encryption]` or `DISQL_KEY`). `disql decrypt` turns it off, `disql rekey` switches keys; DisQL rewrites rows that
+  don't match the settings when it starts. The crash-recovery journal and the backups posted on Discord are encrypted
+  too. Plain rows posted by hand are accepted and replaced with encrypted ones. `disql settings` can turn it on/off.
+- `SECURITY.md`, `CONTRIBUTING.md`, issue and pull request templates.
+- CI checks formatting too, and the GitHub Actions use their Node 24 versions.
+
 ## v0.3.0
 
 - **DisQL is now open source** under the GNU AGPL-3.0 (it was source-available before).

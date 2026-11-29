@@ -40,6 +40,8 @@ pub struct Options {
     /// interrupted transactions, and don't write anything. Works while another instance runs.
     /// Don't run statements that change data on a read-only `Disql`.
     pub read_only: bool,
+    /// Encryption of row messages. `None` = plain.
+    pub cipher: Option<Arc<crate::crypto::Cipher>>,
 }
 
 impl Default for Options {
@@ -50,6 +52,7 @@ impl Default for Options {
             force: false,
             instance_name: default_instance_name(),
             read_only: false,
+            cipher: None,
         }
     }
 }
@@ -89,6 +92,8 @@ pub struct OpenReport {
     pub warnings: Vec<LoadWarning>,
     /// Transactions finished after a crash.
     pub recovered_transactions: usize,
+    /// Rows rewritten to match the encryption setting (encrypted, decrypted or re-keyed).
+    pub rewritten_rows: usize,
 }
 
 /// A change made on Discord directly: a person posting, editing or deleting a message.
@@ -188,7 +193,7 @@ impl Disql {
     /// Reads the whole database from Discord and gets it ready for queries.
     pub async fn open(remote: Arc<dyn Remote>, opts: Options) -> Result<(Self, OpenReport)> {
         let snap = remote.load().await?;
-        let mut loaded = sync::load_state(&snap)?;
+        let mut loaded = sync::load_state(&snap, opts.cipher.clone().unwrap_or_default())?;
         let meta = loaded.meta.clone();
 
         // Make sure no other instance is running this database.
@@ -255,6 +260,13 @@ impl Disql {
         report.tables = loaded.state.tables.len();
         report.rows = loaded.state.tables.values().map(|t| t.rows.len()).sum();
         report.warnings = loaded.warnings;
+        report.rewritten_rows = loaded.rewrite;
+        if loaded.rewrite > 0 && !opts.read_only {
+            info!(
+                "rewriting {} row(s) to match the encryption setting...",
+                loaded.rewrite
+            );
+        }
 
         let mut storage = DiscordStorage::new(loaded.state);
         if !opts.read_only {
@@ -427,6 +439,11 @@ impl Disql {
             }
         }
         Ok(())
+    }
+
+    /// How row messages are encrypted (or not).
+    pub async fn cipher(&self) -> Arc<crate::crypto::Cipher> {
+        self.inner.lock().await.glue.storage.state.cipher.clone()
     }
 
     /// Every table's schema, sorted by name.
@@ -969,7 +986,11 @@ fn apply_external(inner: &mut OwnedMutexGuard<Inner>, event: External) -> Extern
                 },
             };
             let table = &state.tables[&id];
-            let row = match codec::decode_row(&table.schema, &body) {
+            let opened = match state.cipher.open(&body) {
+                Ok(o) => o,
+                Err(e) => return ExternalOutcome::Rejected(e.to_string()),
+            };
+            let row = match codec::decode_row(&table.schema, &opened.text) {
                 Ok(row) => row,
                 Err(e) => return ExternalOutcome::Rejected(e.to_string()),
             };
@@ -1009,7 +1030,11 @@ fn apply_external(inner: &mut OwnedMutexGuard<Inner>, event: External) -> Extern
                     own: false,
                 },
             );
-            state.by_message.insert(message, (id, key));
+            state.by_message.insert(message, (id, key.clone()));
+            if opened.rewrite {
+                // Encryption is on: replace the person's plain message with an encrypted one.
+                state.dirty_rows.insert((id, key));
+            }
             ExternalOutcome::Applied
         }
         External::MessageDeleted { message, .. } => {

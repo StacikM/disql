@@ -334,6 +334,12 @@ private = {private}
 roles = [{roles}]
 users = [{users}]
 
+[encryption]
+# Encrypt every row on Discord: run `disql encrypt` (it makes the key). KEEP A COPY OF THE KEY.
+enabled = false
+key = ""
+old_keys = []
+
 [http]
 # A web API that `disql serve` runs: POST /query, /tables/<name>, /call/<procedure>.
 # Make API keys with `disql settings` → HTTP API keys.

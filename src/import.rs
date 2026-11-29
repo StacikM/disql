@@ -68,6 +68,20 @@ pub async fn import_file(
         .unwrap_or_default();
     let read =
         || std::fs::read(path).map_err(|e| err(format!("can't read {}: {e}", path.display())));
+    if name.ends_with(".enc") {
+        // An encrypted backup from Discord: needs the database's encryption key.
+        let cipher = session.database().cipher().await;
+        let plain = cipher.open_bytes(&read()?)?;
+        let inner = name.trim_end_matches(".enc");
+        if inner.ends_with(".gz") {
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(&plain[..])
+                .read_to_string(&mut text)
+                .map_err(err)?;
+            return import_sql(session, &text).await;
+        }
+        return import_sql(session, &String::from_utf8(plain).map_err(err)?).await;
+    }
     if name.ends_with(".sql.gz") || name.ends_with(".gz") {
         let mut text = String::new();
         flate2::read::GzDecoder::new(&read()?[..])
@@ -91,7 +105,7 @@ pub async fn import_file(
         import_sqlite(session, path, opts).await
     } else {
         Err(err(
-            "unknown file type: use a .sql, .sql.gz, .json, .db or .sqlite file",
+            "unknown file type: use a .sql, .sql.gz, .sql.gz.enc, .json, .db or .sqlite file",
         ))
     }
 }

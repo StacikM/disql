@@ -93,11 +93,17 @@ pub struct Loaded {
     pub stale: Vec<(Id, Id)>,
     /// Schema messages for tables whose forum was deleted while DisQL was off.
     pub orphan_schemas: Vec<Id>,
+    /// Rows whose message doesn't match the encryption setting; they're marked to be rewritten.
+    pub rewrite: usize,
 }
 
 /// Builds the in-memory database from what was read from Discord.
-pub fn load_state(snap: &Snapshot) -> Result<Loaded> {
+pub fn load_state(
+    snap: &Snapshot,
+    cipher: std::sync::Arc<crate::crypto::Cipher>,
+) -> Result<Loaded> {
     let mut out = Loaded::default();
+    out.state.cipher = cipher;
     for (kind, id, _) in &snap.meta {
         out.meta.0.insert(*kind, *id);
     }
@@ -146,9 +152,13 @@ pub fn load_state(snap: &Snapshot) -> Result<Loaded> {
                 let mut table = TableState::new(id, schema);
                 table.channel = Some(channel);
                 table.schema_message = Some(record.id);
-                load_rows(&mut table, snapshot, &mut out);
+                let rewrite = load_rows(&mut table, snapshot, &mut out);
+                out.rewrite += rewrite.len();
                 out.state.names.insert(table.schema.table_name.clone(), id);
                 out.state.tables.insert(id, table);
+                for key in rewrite {
+                    out.state.dirty_rows.insert((id, key));
+                }
             }
         }
     }
@@ -170,7 +180,15 @@ pub fn load_state(snap: &Snapshot) -> Result<Loaded> {
     Ok(out)
 }
 
-fn load_rows(table: &mut TableState, snap: &crate::remote::TableSnapshot, out: &mut Loaded) {
+/// Reads a table's rows. Returns the keys of rows that should be rewritten to match the
+/// encryption setting.
+fn load_rows(
+    table: &mut TableState,
+    snap: &crate::remote::TableSnapshot,
+    out: &mut Loaded,
+) -> Vec<Key> {
+    let cipher = out.state.cipher.clone();
+    let mut rewrite = Vec::new();
     // Sort every message by ID (= by time), so if one primary key shows up twice, the newest wins.
     let mut messages = Vec::new();
     for page in &snap.pages {
@@ -186,7 +204,18 @@ fn load_rows(table: &mut TableState, snap: &crate::remote::TableSnapshot, out: &
     messages.sort_by_key(|(_, r)| r.id);
 
     for (thread, record) in messages {
-        let row = match codec::decode_row(&table.schema, &record.body) {
+        let opened = match cipher.open(&record.body) {
+            Ok(o) => o,
+            Err(e) => {
+                out.warnings.push(LoadWarning {
+                    thread,
+                    message: Some(record.id),
+                    text: format!("table `{}`: {e}", table.schema.table_name),
+                });
+                continue;
+            }
+        };
+        let row = match codec::decode_row(&table.schema, &opened.text) {
             Ok(row) => row,
             Err(e) => {
                 out.warnings.push(LoadWarning {
@@ -216,6 +245,11 @@ fn load_rows(table: &mut TableState, snap: &crate::remote::TableSnapshot, out: &
             }
         }
         table.rows.insert(key.clone(), row);
+        if opened.rewrite {
+            rewrite.push(key.clone());
+        } else {
+            rewrite.retain(|k| *k != key); // a newer copy is already right
+        }
         table.locs.insert(
             key,
             Loc {
@@ -228,6 +262,7 @@ fn load_rows(table: &mut TableState, snap: &crate::remote::TableSnapshot, out: &
             p.count += 1;
         }
     }
+    rewrite
 }
 
 /// Re-applies transactions that were being written when DisQL last stopped.
@@ -240,7 +275,11 @@ pub fn replay_journal(state: &mut State, record: &JournalRecord) {
         let id = table.id;
         let schema = table.schema.clone();
         let row = match &entry.row {
-            Some(text) => match codec::decode_row(&schema, text) {
+            Some(text) => match state
+                .cipher
+                .open(text)
+                .and_then(|o| codec::decode_row(&schema, &o.text))
+            {
                 Ok(row) => Some(row),
                 Err(e) => {
                     warn!("journal: skipping unreadable row: {e}");
@@ -459,7 +498,7 @@ fn journal_record(state: &State) -> JournalRecord {
                 row: table
                     .rows
                     .get(key)
-                    .map(|row| codec::encode_row(&table.schema, row)),
+                    .map(|row| state.cipher.seal(&codec::encode_row(&table.schema, row))),
             })
         })
         .collect();
@@ -481,7 +520,7 @@ async fn flush_rows(state: &mut State, remote: &dyn Remote, cfg: &SyncConfig) ->
         let body = table
             .rows
             .get(&key)
-            .map(|row| codec::encode_row(&table.schema, row));
+            .map(|row| state.cipher.seal(&codec::encode_row(&table.schema, row)));
         let loc = table.locs.get(&key).cloned();
         let op = match (body, loc) {
             (Some(body), Some(loc)) if loc.own => RowOp::Edit { loc, body },
